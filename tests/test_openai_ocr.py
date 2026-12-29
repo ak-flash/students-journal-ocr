@@ -808,42 +808,37 @@ def test_api_ensemble_conflicts_highlight_and_resolution(client, tmp_path, monke
     assert r.status_code == 200, r.text
     stats = r.json()["stats"]
     assert stats["conflicts"] == 1
-    assert any("предложила" in w for w in stats["warnings"])
+    assert any("Проверочная модель дала другие количества" in w for w in stats["warnings"])
 
     grid = client.get(f"/api/journals/{jid}/grid").json()
-    assert grid["conflict_count"] == 1
-    assert any("предложила" in w for w in grid["warnings"])
+    assert grid["discrepancy_count"] == 1
+    assert any("Проверочная модель" in w for w in grid["warnings"])
     st = next(s for s in grid["students"] if s["number"] == 1)
-    conflicts = [c for c in st["cells"] if c["conflict"]]
-    assert len(conflicts) == 1
-    cell = conflicts[0]
-    assert cell["col_idx"] == 0
-    assert cell["needs_review"] is True
-    assert cell["values"] == [4]  # вариант ведущей модели (первой), не по уверенности
-    cands = {c["model"]: c for c in cell["candidates"]}
-    assert cands["model-a"]["raw_text"] == "4+" and cands["model-b"]["raw_text"] == "3"
-    assert cands["model-a"]["primary"] is True and cands["model-b"]["primary"] is False
-    # У соседних ячеек конфликтов нет.
-    other = next(c for c in st["cells"] if c["col_idx"] == 1)
-    assert other["conflict"] is False and other["candidates"] == []
+    # основное значение — вариант ведущей модели (первой), не по уверенности
+    assert st["counts"]["reg4"] == 1 and st["counts"]["reg3"] == 0
+    assert st["counts"]["fin5"] == 1
+    # количества проверочной модели
+    assert st["second"]["reg3"] == 1 and st["second"]["reg4"] == 0
+    assert st["second"]["fin5"] == 1
+    assert st["result"]["avg_regular"] == 4.0
+    assert st["result"]["avg_final"] == 5.0
+    assert st["result"]["final_score"] == 4.5
+    # у второго студента расхождений нет
+    st2 = next(s for s in grid["students"] if s["number"] == 2)
+    assert st2["counts"]["reg_nb"] == 1 and st2["second"] is None
 
-    # Пользователь принимает вариант проверочной модели.
-    r = client.patch(
-        f"/api/cells/{cell['id']}",
-        json={"raw_text": cands["model-b"]["raw_text"], "reviewed_by": "ui", "action": "confirm"},
-    )
+    # Пользователь принимает количества проверочной модели — расхождение снимается.
+    r = client.patch(f"/api/journals/{jid}/students/{st['id']}/counts", json=st["second"])
     assert r.status_code == 200, r.text
-    assert r.json()["values"] == [3]
-    assert r.json()["needs_review"] is False
+    body = r.json()
+    assert body["counts"]["reg3"] == 1 and body["counts"]["reg4"] == 0
+    assert body["second"] is None
+    assert body["avg_regular"] == 3.0 and body["final_score"] == 4.0
 
-    grid = client.get(f"/api/journals/{jid}/grid").json()
-    assert grid["conflict_count"] == 0
-    st = next(s for s in grid["students"] if s["number"] == 1)
-    resolved = next(c for c in st["cells"] if c["col_idx"] == 0)
-    assert resolved["conflict"] is False
-    assert resolved["candidates"] == []
-    assert resolved["values"] == [3]
-    assert resolved["reviewed_by"] == "ui"
+    grid2 = client.get(f"/api/journals/{jid}/grid").json()
+    assert grid2["discrepancy_count"] == 0
+    st_after = next(s for s in grid2["students"] if s["number"] == 1)
+    assert st_after["second"] is None and st_after["result"]["final_score"] == 4.0
 
 
 def test_api_ensemble_dismiss_keeps_primary(client, tmp_path, monkeypatch):
@@ -863,23 +858,20 @@ def test_api_ensemble_dismiss_keeps_primary(client, tmp_path, monkeypatch):
     r = client.post(f"/api/journals/{jid}/recognize?sync=true")
     assert r.status_code == 200, r.text
     grid = client.get(f"/api/journals/{jid}/grid").json()
+    assert grid["discrepancy_count"] == 1
     st = next(s for s in grid["students"] if s["number"] == 1)
-    cell = next(c for c in st["cells"] if c["conflict"])
-    assert cell["values"] == [4]
+    assert st["counts"]["reg4"] == 1 and st["second"]["reg3"] == 1
 
-    # «Отклонить»: оценка ведущей модели остаётся, предложение скрывается.
-    r = client.patch(f"/api/cells/{cell['id']}", json={"reviewed_by": "ui", "action": "dismiss"})
+    # «Отклонить»: сохраняем количества ведущей модели — расхождение скрывается.
+    r = client.patch(f"/api/journals/{jid}/students/{st['id']}/counts", json=st["counts"])
     assert r.status_code == 200, r.text
-    assert r.json()["values"] == [4]
-    assert r.json()["needs_review"] is False
+    assert r.json()["counts"]["reg4"] == 1
+    assert r.json()["second"] is None
 
-    grid = client.get(f"/api/journals/{jid}/grid").json()
-    assert grid["conflict_count"] == 0
-    st = next(s for s in grid["students"] if s["number"] == 1)
-    resolved = next(c for c in st["cells"] if c["col_idx"] == 0)
-    assert resolved["values"] == [4]
-    assert resolved["conflict"] is False and resolved["candidates"] == []
-    assert resolved["reviewed_by"] == "ui"
+    grid2 = client.get(f"/api/journals/{jid}/grid").json()
+    assert grid2["discrepancy_count"] == 0
+    st2 = next(s for s in grid2["students"] if s["number"] == 1)
+    assert st2["counts"]["reg4"] == 1 and st2["second"] is None
 
 
 def test_api_ensemble_failed_model_warns(client, tmp_path, monkeypatch):
@@ -895,11 +887,11 @@ def test_api_ensemble_failed_model_warns(client, tmp_path, monkeypatch):
     assert stats["conflicts"] == 0
     assert any("model-b не ответила" in w and "timeout" in w for w in stats["warnings"])
     grid = client.get(f"/api/journals/{jid}/grid").json()
-    assert grid["conflict_count"] == 0
+    assert grid["discrepancy_count"] == 0
     assert any("model-b не ответила" in w for w in grid["warnings"])
-    # Данные от оставшейся модели на месте.
+    # Данные от оставшейся модели на месте: «4+» — обычная оценка, «5» — итоговая.
     st = next(s for s in grid["students"] if s["number"] == 1)
-    assert next(c for c in st["cells"] if c["col_idx"] == 0)["values"] == [4]
+    assert st["counts"]["reg4"] == 1 and st["counts"]["fin5"] == 1
 
 
 def test_api_ensemble_column_type_conflict_no_warning(client, tmp_path, monkeypatch):

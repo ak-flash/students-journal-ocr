@@ -2,8 +2,9 @@
 
 Схема совместима с MySQL 8 и SQLite (для тестов/локального запуска без Docker):
 используются переносимые типы, ``ENUM`` заменён на ``VARCHAR`` + CHECK.
-Источник истины — таблица ``grades``; ``student_results`` — материализация,
-которая пересчитывается при любой правке.
+Источник истины — счётчики оценок в ``student_results`` (пользователь вводит
+количество оценок 2–5 и «нб» отдельно для обычных и итоговых); средние и итог
+пересчитываются по ним.
 """
 from __future__ import annotations
 
@@ -180,6 +181,22 @@ class StudentResultRow(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     journal_id: Mapped[int] = mapped_column(ForeignKey("journals.id", ondelete="CASCADE"), nullable=False)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.id", ondelete="CASCADE"), nullable=False)
+    # Счётчики обычных оценок (источник истины): 2–5 и «нб» (нет на паре/пропуск).
+    reg2: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reg3: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reg4: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reg5: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reg_nb: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Счётчики итоговых оценок (источник истины): 2–5.
+    fin2: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    fin3: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    fin4: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    fin5: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Распределение проверочной OCR-модели для подсветки расхождений:
+    # JSON {"reg2": .., "reg3": .., "reg4": .., "reg5": .., "fin2": .., ...}.
+    # None — расхождений нет / проверочная модель не использовалась.
+    second_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Сводный гистограммный итог (обычные + итоговые) — для выгрузок.
     cnt2: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cnt3: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cnt4: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -12,7 +12,7 @@
     <span class="logo">SJ</span>
     <div>
       <h1>{{ title }}</h1>
-      <p class="subtitle">Рукописные журналы → оценки → итоги. Проверка и правка ячеек.</p>
+      <p class="subtitle">Рукописные журналы → счётчики оценок → итоги. Проверка и правка количеств.</p>
     </div>
   </div>
   <div class="topbar-actions">
@@ -108,15 +108,12 @@
 
       <div class="table-pane" id="table-pane">
         <div class="pane-head">
-          <h3>Оценки и итоги</h3>
+          <h3>Количества оценок и итоги</h3>
           <div class="pane-tools">
             <div class="legend">
-              <span class="legend-item"><i class="swatch review"></i>нужна проверка</span>
-              <span class="legend-item"><i class="swatch conflict"></i>проверочная модель предлагает другой вариант</span>
-              <span class="legend-item"><i class="swatch final"></i>итоговая колонка</span>
-              <span class="legend-item"><i class="swatch credit"></i>зачёт</span>
+              <span class="legend-item"><i class="swatch conflict"></i>расхождение с проверочной моделью</span>
+              <span class="legend-item"><i class="swatch final"></i>итоговые</span>
             </div>
-            <button id="btn-add-column" class="btn secondary small" type="button" title="Добавить колонку занятия в конец журнала">+ колонка</button>
             <button id="btn-photo-pane" class="btn ghost small icon-btn" type="button" title="Показать журнал (фото)" aria-label="Показать журнал (фото)">
               <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/>
@@ -137,7 +134,7 @@
         <div class="table-scroll">
           <table id="grid-table" class="grid-table"></table>
         </div>
-        <p class="hint table-hint">Каждая оценка — в отдельном поле: введите целое число (1–5; для итоговых 2–5), пустое поле удаляет оценку, «+» добавляет ещё одну. Тип колонки выбирается в списке под её названием: Занятие / Итоговая / Зачёт; оценки зачёта не входят в средние обычных и итоговых, а средний зачёт прибавляется к итогу. Кнопка «+ колонка» добавляет занятие в конец журнала, «✕» в заголовке колонки удаляет её вместе с оценками. Оранжевые ячейки — проверочная модель предложила другой вариант: под оценкой «✓» принимает её вариант, «✕» оставляет оценку ведущей модели. Enter — сохранить, Esc — отменить.</p>
+        <p class="hint table-hint">Введите количества оценок: обычные 2, 3, 4, 5 и «нб», отдельно — итоговые 2, 3, 4, 5. Средние и итог программа считает сама: среднее = сумма(оценка × количество) / количество. Оранжевые поля — проверочная модель насчитала другое количество: под числом показано её значение, правка поля снимает расхождение. Enter — сохранить, Esc — отменить.</p>
       </div>
     </div>
   </section>

@@ -119,7 +119,7 @@ def recognize_journal(
 ) -> dict[str, Any]:
     """Распознать журнал: обновляет ``journals.status`` (processing -> recognized/failed).
 
-    Возвращает статистику загрузки (колонки/студенты/ячейки/оценки/предупреждения)
+    Возвращает статистику загрузки (колонки/студенты/счётчики/расхождения/предупреждения)
     либо ``{"error": ...}`` при ошибке (если ``raise_on_error=False``).
     """
     settings = settings or get_settings()
@@ -159,7 +159,7 @@ def recognize_journal(
 
             ocr = OcrResult(engine=getattr(adapter, "name", "none"))
 
-        update_progress(journal_id, "save", "запись ячеек и пересчёт итогов")
+        update_progress(journal_id, "save", "запись счётчиков оценок и пересчёт итогов")
         stats = load_ocr_result(db, journal, ocr, layout=layout, settings=settings)
         journal.status = "recognized"
         db.commit()

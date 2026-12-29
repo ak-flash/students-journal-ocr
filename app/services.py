@@ -1,16 +1,22 @@
-"""Сервисный слой: загрузка журналов, сохранение OCR-результата, правки, пересчёт, отчёты."""
+"""Сервисный слой: загрузка журналов, OCR-результат в счётчики, пересчёт, отчёты.
+
+Источник истины — счётчики оценок в ``student_results``: ``reg2..reg5``,
+``reg_nb`` (обычные и «нб») и ``fin2..fin5`` (итоговые). Средние и итог
+пересчитываются по ним; матрица оценок по занятиям не хранится.
+"""
 from __future__ import annotations
 
 import json
-from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app.calc import StudentResult, compute_student
+from app.calc import STATUS_CREDIT_ONLY, StudentResult, compute_from_counts, compute_student
 from app.config import Settings, get_settings
 from app.db import (
     Grade,
@@ -32,6 +38,10 @@ GRADE_STATUS_LABELS = {
     "no_data": "нет оценок",
     "credit_only": "только зачёт",
 }
+
+# Поля-счётчики (источник истины).
+COUNT_FIELDS = ("reg2", "reg3", "reg4", "reg5", "reg_nb", "fin2", "fin3", "fin4", "fin5")
+_ONE_DECIMAL = Decimal("0.1")
 
 
 def _now() -> datetime:
@@ -86,11 +96,11 @@ def get_or_create_student(
 
 
 def remove_student_from_journal(db: Session, journal_id: int, student_id: int) -> dict[str, Any]:
-    """Убрать студента из журнала: удалить его ячейки, оценки и итоги, пересчитать журнал.
+    """Убрать студента из журнала: удалить его итоги и устаревшие ячейки, пересчитать журнал.
 
     Нужно, когда строка была ошибочно распознана как студент. Если запись студента
-    больше нигде не используется (нет ячеек/оценок/итогов ни в одном журнале),
-    она удаляется из группы, чтобы не мешала следующему распознаванию.
+    больше нигде не используется (нет итогов ни в одном журнале), она удаляется из
+    группы, чтобы не мешала следующему распознаванию.
     """
     journal = db.get(Journal, journal_id)
     if journal is None:
@@ -141,7 +151,7 @@ def remove_student_from_journal(db: Session, journal_id: int, student_id: int) -
 
 
 def delete_journal(db: Session, journal_id: int) -> dict[str, Any]:
-    """Удалить журнал вместе с колонками, ячейками, оценками и итогами.
+    """Удалить журнал вместе с итогами и устаревшими таблицами ячеек/оценок.
 
     Студенты группы, у которых после удаления не осталось данных ни в одном
     журнале, удаляются из группы, чтобы не мешали следующему распознаванию.
@@ -196,11 +206,162 @@ def delete_journal(db: Session, journal_id: int) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
+# Счётчики и пересчёт
+# --------------------------------------------------------------------------- #
+
+def _empty_counts() -> dict[str, int]:
+    return {k: 0 for k in COUNT_FIELDS}
+
+
+def _round1(value: Decimal) -> Decimal:
+    return value.quantize(_ONE_DECIMAL, rounding=ROUND_HALF_UP)
+
+
+def _add_values(counts: dict[str, int], values: Iterable[int], *, is_final: bool) -> None:
+    """Добавить значения в счётчики (учитываются только 2–5)."""
+    prefix = "fin" if is_final else "reg"
+    for v in values:
+        iv = int(v)
+        if 2 <= iv <= 5:
+            counts[f"{prefix}{iv}"] += 1
+
+
+def _add_absence(counts: dict[str, int], *, is_final: bool) -> None:
+    if not is_final:
+        counts["reg_nb"] += 1
+
+
+def _credit_stats(values: Sequence[int]) -> tuple[int, Decimal | None]:
+    if not values:
+        return 0, None
+    res = compute_student((), (), credit_grades=values)
+    return res.n_credit, res.avg_credit
+
+
+def _apply_credit(res: StudentResult, n_credit: int, avg_credit: Decimal | None) -> StudentResult:
+    """Применить сохранённые зачёты (``n_credit``/``avg_credit``) к расчёту по счётчикам."""
+    if n_credit <= 0 or avg_credit is None:
+        return res
+    avg = Decimal(str(avg_credit))
+    if res.final_score is not None:
+        score = _round1(Decimal(str(res.final_score)) + avg)
+        return replace(res, n_credit=n_credit, avg_credit=avg, final_score=score)
+    return replace(
+        res, n_credit=n_credit, avg_credit=avg,
+        final_score=_round1(avg), status=STATUS_CREDIT_ONLY,
+    )
+
+
+def _compute_row(
+    row: StudentResultRow, *, count_finals_in_histogram: bool = True
+) -> StudentResult:
+    regular_counts = {
+        2: int(row.reg2 or 0),
+        3: int(row.reg3 or 0),
+        4: int(row.reg4 or 0),
+        5: int(row.reg5 or 0),
+    }
+    final_counts = {
+        2: int(row.fin2 or 0),
+        3: int(row.fin3 or 0),
+        4: int(row.fin4 or 0),
+        5: int(row.fin5 or 0),
+    }
+    res = compute_from_counts(
+        regular_counts, final_counts, regular_nb=int(row.reg_nb or 0)
+    )
+    if not count_finals_in_histogram:
+        res = replace(
+            res,
+            cnt2=regular_counts[2], cnt3=regular_counts[3],
+            cnt4=regular_counts[4], cnt5=regular_counts[5],
+        )
+    return _apply_credit(res, int(row.n_credit or 0), row.avg_credit)
+
+
+def _write_result(row: StudentResultRow, res: StudentResult) -> None:
+    row.cnt2, row.cnt3, row.cnt4, row.cnt5 = res.cnt2, res.cnt3, res.cnt4, res.cnt5
+    row.n_regular = res.n_regular
+    row.avg_regular = res.avg_regular
+    row.n_final = res.n_final
+    row.avg_final = res.avg_final
+    row.n_credit = res.n_credit
+    row.avg_credit = res.avg_credit
+    row.final_score = res.final_score
+    row.status = res.status
+
+
+def recalc_journal(
+    db: Session,
+    journal_id: int,
+    *,
+    count_finals_in_histogram: bool = True,
+) -> list[StudentResultRow]:
+    """Пересчитать производные поля ``student_results`` по счётчикам (источник истины)."""
+    journal = db.get(Journal, journal_id)
+    if journal is None:
+        raise ValueError(f"Журнал {journal_id} не найден")
+
+    rows = list(db.scalars(
+        select(StudentResultRow).where(StudentResultRow.journal_id == journal_id)
+    ))
+    for row in rows:
+        res = _compute_row(row, count_finals_in_histogram=count_finals_in_histogram)
+        _write_result(row, res)
+
+    db.flush()
+    return rows
+
+
+def set_student_counts(
+    db: Session,
+    journal_id: int,
+    student_id: int,
+    counts: Mapping[str, int],
+) -> StudentResultRow:
+    """Ручная правка счётчиков студента: сохранить количества и пересчитать итог.
+
+    Ручная правка снимает подсветку расхождения с проверочной моделью
+    (``second_json`` очищается).
+    """
+    journal = db.get(Journal, journal_id)
+    if journal is None:
+        raise ValueError(f"Журнал {journal_id} не найден")
+    student = db.get(Student, student_id)
+    if student is None or student.group_id != journal.group_id:
+        raise ValueError(f"Студент {student_id} не найден в группе журнала")
+
+    normalized: dict[str, int] = {}
+    for key in COUNT_FIELDS:
+        v = counts.get(key, 0)
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ValueError(f"Некорректное количество {key}: {v!r}")
+        normalized[key] = v
+
+    row = db.scalar(select(StudentResultRow).where(
+        StudentResultRow.journal_id == journal_id,
+        StudentResultRow.student_id == student_id,
+    ))
+    if row is None:
+        row = StudentResultRow(journal_id=journal_id, student_id=student_id)
+        db.add(row)
+    for key, value in normalized.items():
+        setattr(row, key, value)
+    row.second_json = None
+    db.flush()
+
+    res = _compute_row(row)
+    _write_result(row, res)
+    db.flush()
+    return row
+
+
+# --------------------------------------------------------------------------- #
 # Загрузка OCR-результата
 # --------------------------------------------------------------------------- #
 
 def clear_journal_content(db: Session, journal_id: int) -> None:
-    """Удалить ячейки/оценки/колонки/результаты журнала (для повторного распознавания)."""
+    """Удалить итоги и устаревшие ячейки/оценки/колонки журнала (для повторного распознавания)."""
     db.execute(delete(Grade).where(Grade.journal_id == journal_id))
     db.execute(delete(StudentResultRow).where(StudentResultRow.journal_id == journal_id))
     db.execute(delete(JournalCell).where(JournalCell.journal_id == journal_id))
@@ -215,32 +376,59 @@ def _journal_year(journal: Journal) -> int:
         return _now().year
 
 
-def _assign_lesson_numbers(col_specs: dict[int, dict[str, Any]]) -> None:
-    """Проставить ``lesson_no`` в ``col_specs``: соседние колонки-занятия группируются в пары.
+def _ocr_column_specs(
+    ocr: OcrResult, layout: Any | None, year: int
+) -> dict[int, dict[str, Any]]:
+    """Определить для колонок OCR только их тип (итоговая/обычная) — для агрегации."""
+    specs: dict[int, dict[str, Any]] = {}
+    for c in ocr.columns:
+        is_final = bool(c.is_final)
+        if layout is not None and hasattr(layout, "column_is_final"):
+            try:
+                is_final = is_final or bool(layout.column_is_final(c.col_idx))
+            except Exception:  # pragma: no cover - защита от нестандартного layout
+                pass
+        info = classify_column(
+            c.header_raw or c.topic or "", is_red=is_final,
+            default_year=year, topic_raw=c.topic or None,
+        )
+        specs[c.col_idx] = {"is_final": bool(is_final or info.is_final)}
+    # Ячейки могут ссылаться на колонки, которых нет в ocr.columns.
+    for cell in ocr.cells:
+        if cell.col_idx not in specs:
+            is_final = bool(cell.is_final)
+            if layout is not None and hasattr(layout, "column_is_final"):
+                try:
+                    is_final = is_final or bool(layout.column_is_final(cell.col_idx))
+                except Exception:  # pragma: no cover
+                    pass
+            specs[cell.col_idx] = {"is_final": is_final}
+    if not specs and layout is not None and getattr(layout, "n_cols", 0):
+        # OCR не вернул колонок — берём геометрию из OpenCV-сетки.
+        for i in range(layout.n_cols):
+            specs[i] = {"is_final": bool(layout.column_is_final(i))}
+    return specs
 
-    Одно занятие в журнале занимает 1–2 узких столбца. Поэтому подряд идущие колонки
-    ``kind == "lesson"`` разбиваются на пары: (0,1) -> 0, (2,3) -> 1 и т.д.
-    Если у пары остался один столбец — это тоже допустимо. Итоговые и зачётные
-    колонки разрывают группу и ``lesson_no`` не получают (``None``).
-    """
-    lesson_no = 0
-    run: list[int] = []
 
-    def flush() -> None:
-        nonlocal lesson_no
-        for i, idx in enumerate(run):
-            col_specs[idx]["lesson_no"] = lesson_no + i // 2
-        if run:
-            lesson_no += (len(run) + 1) // 2
-        run.clear()
+def _alt_candidate(candidates: Sequence[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """Альтернативный вариант проверочной модели (``primary=False``)."""
+    if not candidates:
+        return None
+    for cand in candidates:
+        if isinstance(cand, dict) and not cand.get("primary"):
+            return cand
+    return candidates[-1] if isinstance(candidates[-1], dict) else None
 
-    for col_idx in sorted(col_specs):
-        if col_specs[col_idx]["kind"] == "lesson":
-            run.append(col_idx)
-        else:
-            flush()
-            col_specs[col_idx]["lesson_no"] = None
-    flush()
+
+def _candidate_values(cand: dict[str, Any], *, is_final: bool) -> tuple[list[int], bool]:
+    """Разобрать вариант проверочной модели: (значения, признак отсутствия)."""
+    raw = cand.get("raw_text")
+    parsed = normalize_cell(raw, is_final=is_final, min_confidence=0.0)
+    values = list(parsed.values)
+    if not values and cand.get("values"):
+        lo = 2
+        values = [int(v) for v in cand["values"] if lo <= int(v) <= 5]
+    return values, parsed.reason == REASON_ABSENCE
 
 
 def load_ocr_result(
@@ -251,9 +439,11 @@ def load_ocr_result(
     layout: Any | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """Сохранить результат OCR в БД: колонки, студенты, ячейки, оценки; затем пересчёт.
+    """Сохранить результат OCR в БД как счётчики оценок по студентам и пересчитать итоги.
 
-    Возвращает статистику ``{"columns": n, "students": n, "cells": n, "grades": n, "warnings": [...]}``.
+    Матрица оценок по занятиям не сохраняется: значения всех ячеек строки
+    агрегируются в количества обычных (2–5, «нб») и итоговых (2–5) оценок.
+    Распределение проверочной модели при расхождениях сохраняется в ``second_json``.
     """
     settings = settings or get_settings()
     year = _journal_year(journal)
@@ -261,65 +451,11 @@ def load_ocr_result(
 
     clear_journal_content(db, journal.id)
 
-    # ---- колонки ---------------------------------------------------------
-    col_specs: dict[int, dict[str, Any]] = {}
-    for c in ocr.columns:
-        is_final = bool(c.is_final)
-        if layout is not None and hasattr(layout, "column_is_final"):
-            try:
-                is_final = is_final or bool(layout.column_is_final(c.col_idx))
-            except Exception:  # pragma: no cover - защита от нестандартного layout
-                pass
-        info = classify_column(c.header_raw or c.topic or "", is_red=is_final, default_year=year,
-                               topic_raw=c.topic or None)
-        col_specs[c.col_idx] = {
-            "header_raw": c.header_raw or (c.topic or f"Колонка {c.col_idx + 1}"),
-            "topic": info.topic or c.topic or None,
-            "date": info.date,
-            "is_final": bool(is_final or info.is_final),
-            "kind": "final" if (is_final or info.is_final) else "lesson",
-        }
-    # Ячейки могут ссылаться на колонки, которых нет в ocr.columns.
-    for cell in ocr.cells:
-        if cell.col_idx not in col_specs:
-            is_final = bool(cell.is_final)
-            if layout is not None and hasattr(layout, "column_is_final"):
-                try:
-                    is_final = is_final or bool(layout.column_is_final(cell.col_idx))
-                except Exception:  # pragma: no cover
-                    pass
-            col_specs[cell.col_idx] = {
-                "header_raw": f"Колонка {cell.col_idx + 1}",
-                "topic": None,
-                "date": None,
-                "is_final": is_final,
-                "kind": "final" if is_final else "lesson",
-            }
-    if not col_specs and layout is not None and getattr(layout, "n_cols", 0):
-        # OCR не вернул колонок — берём геометрию из OpenCV-сетки.
-        for i in range(layout.n_cols):
-            is_final = bool(layout.column_is_final(i))
-            col_specs[i] = {
-                "header_raw": f"Колонка {i + 1}", "topic": None, "date": None,
-                "is_final": is_final, "kind": "final" if is_final else "lesson",
-            }
-
-    _assign_lesson_numbers(col_specs)
-
-    columns: dict[int, JournalColumn] = {}
-    for col_idx in sorted(col_specs):
-        spec = col_specs[col_idx]
-        col = JournalColumn(
-            journal_id=journal.id, col_idx=col_idx, header_raw=spec["header_raw"][:512],
-            date=spec["date"], topic=(spec["topic"][:512] if spec["topic"] else None),
-            is_final=spec["is_final"], kind=spec["kind"], lesson_no=spec["lesson_no"],
+    specs = _ocr_column_specs(ocr, layout, year)
+    if specs and not any(s["is_final"] for s in specs.values()):
+        warnings.append(
+            "Итоговые колонки не найдены (ни по цвету, ни по шапке) — итог считается только по обычным оценкам."
         )
-        db.add(col)
-        db.flush()
-        columns[col_idx] = col
-
-    if columns and not any(c.is_final for c in columns.values()):
-        warnings.append("Итоговые колонки не найдены (ни по цвету, ни по шапке) — итог считается только по обычным оценкам.")
 
     # ---- студенты --------------------------------------------------------
     students_by_row: dict[int, Student] = {}
@@ -337,45 +473,65 @@ def load_ocr_result(
             warnings.append(f"Ячейка ссылается на неизвестную строку row_idx={cell.row_idx} — пропущена.")
             break
 
-    # ---- ячейки и оценки -------------------------------------------------
+    # ---- агрегация в счётчики -------------------------------------------
     ensemble = ocr.raw.get("ensemble") if isinstance(ocr.raw, dict) else None
     ocr_cells = {(c.row_idx, c.col_idx): c for c in ocr.cells}
     n_cells = n_grades = n_conflicts = 0
+    agg: dict[int, dict[str, Any]] = {}
     for row_idx, student in sorted(students_by_row.items()):
-        for col_idx, col in sorted(columns.items()):
+        entry = agg.setdefault(student.id, {
+            "counts": _empty_counts(),
+            "second": _empty_counts(),
+            "has_alt": False,
+        })
+        counts = entry["counts"]
+        second = entry["second"]
+        for col_idx in sorted(specs):
+            is_final = bool(specs[col_idx]["is_final"])
             oc = ocr_cells.get((row_idx, col_idx))
             raw_text = (oc.raw_text if oc is not None else "") or ""
             ocr_conf = oc.confidence if oc is not None else None
-            is_final = bool(col.is_final or (oc is not None and oc.is_final))
             parsed = normalize_cell(
                 raw_text, is_final=is_final, ocr_confidence=ocr_conf,
                 min_confidence=settings.ocr_min_confidence,
             )
-            bbox = oc.bbox if oc is not None and oc.bbox else None
+            n_cells += 1
+            values = list(parsed.values)
+            is_absence = parsed.reason == REASON_ABSENCE and not values
+            _add_values(counts, values, is_final=is_final)
+            if is_absence:
+                _add_absence(counts, is_final=is_final)
+            n_grades += len(values)
+
             conflict = bool(oc is not None and oc.conflict and oc.candidates)
-            candidates = oc.candidates if conflict and oc is not None else None
             if conflict:
                 n_conflicts += 1
-            cell = JournalCell(
-                journal_id=journal.id, student_id=student.id, column_id=col.id,
-                row_idx=row_idx, col_idx=col_idx,
-                bbox_x=bbox[0] if bbox else None, bbox_y=bbox[1] if bbox else None,
-                bbox_w=bbox[2] if bbox else None, bbox_h=bbox[3] if bbox else None,
-                raw_text=raw_text,
-                confidence=parsed.confidence if (oc is not None or raw_text) else None,
-                is_final=is_final,
-                needs_review=bool(parsed.needs_review or conflict) if (oc is not None or raw_text) else False,
-                candidates_json=json.dumps(candidates, ensure_ascii=False) if candidates else None,
-            )
-            db.add(cell)
-            db.flush()
-            n_cells += 1
-            for value in parsed.values:
-                db.add(Grade(
-                    cell_id=cell.id, student_id=student.id, journal_id=journal.id,
-                    column_id=col.id, value=value, is_final=is_final, source="ocr",
-                ))
-                n_grades += 1
+                entry["has_alt"] = True
+                alt = _alt_candidate(oc.candidates)
+                if alt is not None:
+                    alt_values, alt_absence = _candidate_values(alt, is_final=is_final)
+                    _add_values(second, alt_values, is_final=is_final)
+                    if alt_absence:
+                        _add_absence(second, is_final=is_final)
+                    continue
+            # Нет конфликта (или нет варианта проверочной модели) — берём основное значение.
+            _add_values(second, values, is_final=is_final)
+            if is_absence:
+                _add_absence(second, is_final=is_final)
+
+    # ---- сохранение итогов ----------------------------------------------
+    for student_id, entry in agg.items():
+        second = entry["second"]
+        second_json = None
+        if entry["has_alt"] and second != entry["counts"]:
+            second_json = json.dumps(second, ensure_ascii=False)
+        row = StudentResultRow(
+            journal_id=journal.id, student_id=student_id,
+            second_json=second_json, **entry["counts"],
+        )
+        db.add(row)
+    db.flush()
+    recalc_journal(db, journal.id)
 
     # Предупреждения ансамбля моделей: сбой одной из моделей, расхождения в оценках.
     extra_warnings: list[str] = []
@@ -390,14 +546,13 @@ def load_ocr_result(
     warnings[:0] = extra_warnings
     if n_conflicts:
         warnings.append(
-            f"Проверочная модель предложила другой вариант в {n_conflicts} ячейк(ах) — они подсвечены, "
-            f"подтвердите или отклоните предложение под ячейкой."
+            f"Проверочная модель дала другие количества оценок ({n_conflicts} расхожд.) — "
+            f"они подсвечены на счётчиках, при необходимости поправьте количество."
         )
 
     db.flush()
-    recalc_journal(db, journal.id)
     return {
-        "columns": len(columns), "students": len(students_by_row), "cells": n_cells,
+        "columns": len(specs), "students": len(agg), "cells": n_cells,
         "grades": n_grades, "conflicts": n_conflicts, "warnings": warnings,
     }
 
@@ -414,7 +569,7 @@ def load_reference(
     title: str | None = None,
     photo_path: str | None = None,
 ) -> Journal:
-    """Загрузить ручной эталон (JSON) в БД как журнал с оценками source='manual'."""
+    """Загрузить ручной эталон (JSON) в БД как журнал со счётчиками оценок."""
     if not isinstance(reference, dict):
         reference = json.loads(Path(reference).read_text(encoding="utf-8"))
 
@@ -428,9 +583,9 @@ def load_reference(
     db.add(journal)
     db.flush()
 
-    columns: list[JournalColumn] = []
-    lesson_no = 0
-    for i, c in enumerate(reference.get("columns") or []):
+    # Определяем тип каждой колонки (итоговая / обычная / зачёт).
+    specs: list[dict[str, Any]] = []
+    for c in reference.get("columns") or []:
         if isinstance(c, str):
             c = {"header_raw": c}
         is_final = bool(c.get("is_final", False))
@@ -443,27 +598,15 @@ def load_reference(
             kind, col_is_final = "final", True
         else:
             kind, col_is_final = "lesson", False
-        if kind == "lesson":
-            col_lesson_no: int | None = c.get("lesson_no", lesson_no)
-            lesson_no = col_lesson_no + 1
-        else:
-            col_lesson_no = None
-        col = JournalColumn(
-            journal_id=journal.id, col_idx=i,
-            header_raw=(c.get("header_raw") or f"Колонка {i + 1}")[:512],
-            date=info.date, topic=(c.get("topic") or info.topic or None),
-            is_final=col_is_final, kind=kind, lesson_no=col_lesson_no,
-        )
-        db.add(col)
-        db.flush()
-        columns.append(col)
+        specs.append({"kind": kind, "is_final": col_is_final})
 
-    now = _now()
     for s in reference.get("students") or []:
         raw = s.get("full_name_raw") or s.get("full_name") or ""
         student = get_or_create_student(db, group.id, number=s.get("number"), full_name_raw=raw)
+        counts = _empty_counts()
+        credit_values: list[int] = []
         cells = s.get("cells") or []
-        for col, cell_data in zip(columns, cells):
+        for spec, cell_data in zip(specs, cells):
             values_override: Sequence[int] | None = None
             if isinstance(cell_data, dict):
                 raw_text = str(cell_data.get("raw", cell_data.get("raw_text", "")) or "")
@@ -471,21 +614,23 @@ def load_reference(
                     values_override = [int(v) for v in cell_data["values"]]
             else:
                 raw_text = "" if cell_data is None else str(cell_data)
-            parsed = normalize_cell(raw_text, is_final=col.is_final)
+            parsed = normalize_cell(raw_text, is_final=bool(spec["is_final"]))
             values = list(values_override) if values_override is not None else list(parsed.values)
-            cell = JournalCell(
-                journal_id=journal.id, student_id=student.id, column_id=col.id,
-                row_idx=0, col_idx=col.col_idx, raw_text=raw_text,
-                confidence=1.0, is_final=bool(col.is_final), needs_review=False,
-                reviewed_by="reference", reviewed_at=now,
-            )
-            db.add(cell)
-            db.flush()
-            for v in values:
-                db.add(Grade(
-                    cell_id=cell.id, student_id=student.id, journal_id=journal.id,
-                    column_id=col.id, value=v, is_final=bool(col.is_final), source="manual",
-                ))
+            if spec["kind"] == "credit":
+                credit_values.extend(v for v in values if 1 <= int(v) <= 5)
+                continue
+            is_final = bool(spec["is_final"])
+            _add_values(counts, values, is_final=is_final)
+            if not values and parsed.reason == REASON_ABSENCE:
+                _add_absence(counts, is_final=is_final)
+
+        row = StudentResultRow(
+            journal_id=journal.id, student_id=student.id, **counts,
+        )
+        n_credit, avg_credit = _credit_stats(credit_values)
+        row.n_credit = n_credit
+        row.avg_credit = avg_credit
+        db.add(row)
 
     db.flush()
     recalc_journal(db, journal.id)
@@ -493,346 +638,34 @@ def load_reference(
 
 
 # --------------------------------------------------------------------------- #
-# Пересчёт
-# --------------------------------------------------------------------------- #
-
-def _grades_by_student(
-    db: Session, journal_id: int
-) -> dict[int, tuple[list[int], list[int], list[int]]]:
-    """Оценки студента по журналу: (обычные, итоговые, зачёты).
-
-    Тип колонки берётся из ``journal_columns.kind`` (зачёт не входит в обычные/итоговые).
-    """
-    rows = db.execute(
-        select(Grade.student_id, Grade.value, Grade.is_final, JournalColumn.kind)
-        .select_from(Grade)
-        .outerjoin(JournalColumn, Grade.column_id == JournalColumn.id)
-        .where(Grade.journal_id == journal_id)
-    ).all()
-    acc: dict[int, tuple[list[int], list[int], list[int]]] = defaultdict(lambda: ([], [], []))
-    for student_id, value, is_final, kind in rows:
-        if kind == "credit":
-            acc[student_id][2].append(int(value))
-        elif is_final:
-            acc[student_id][1].append(int(value))
-        else:
-            acc[student_id][0].append(int(value))
-    return acc
-
-
-def recalc_journal(
-    db: Session,
-    journal_id: int,
-    *,
-    count_finals_in_histogram: bool = True,
-) -> list[StudentResultRow]:
-    """Пересчитать ``student_results`` по таблице ``grades`` (источник истины)."""
-    journal = db.get(Journal, journal_id)
-    if journal is None:
-        raise ValueError(f"Журнал {journal_id} не найден")
-
-    student_ids = set(db.scalars(select(JournalCell.student_id).where(JournalCell.journal_id == journal_id)))
-    student_ids |= set(db.scalars(select(Grade.student_id).where(Grade.journal_id == journal_id)))
-    # Студенты, у которых были результаты, но не осталось ни ячеек, ни оценок, тоже пересчитываются в no_data.
-    student_ids |= set(db.scalars(select(StudentResultRow.student_id).where(StudentResultRow.journal_id == journal_id)))
-
-    grades = _grades_by_student(db, journal_id)
-    existing = {
-        r.student_id: r
-        for r in db.scalars(select(StudentResultRow).where(StudentResultRow.journal_id == journal_id))
-    }
-
-    out: list[StudentResultRow] = []
-    for student_id in sorted(student_ids):
-        regular, final, credit = grades.get(student_id, ([], [], []))
-        res: StudentResult = compute_student(
-            regular, final, credit_grades=credit,
-            count_finals_in_histogram=count_finals_in_histogram,
-        )
-        row = existing.get(student_id)
-        if row is None:
-            row = StudentResultRow(journal_id=journal_id, student_id=student_id)
-            db.add(row)
-        row.cnt2, row.cnt3, row.cnt4, row.cnt5 = res.cnt2, res.cnt3, res.cnt4, res.cnt5
-        row.n_regular = res.n_regular
-        row.avg_regular = res.avg_regular
-        row.n_final = res.n_final
-        row.avg_final = res.avg_final
-        row.n_credit = res.n_credit
-        row.avg_credit = res.avg_credit
-        row.final_score = res.final_score
-        row.status = res.status
-        out.append(row)
-
-    db.flush()
-    return out
-
-
-# --------------------------------------------------------------------------- #
-# Ручная правка ячейки
-# --------------------------------------------------------------------------- #
-
-def apply_cell_edit(
-    db: Session,
-    cell_id: int,
-    *,
-    raw_text: str | None = None,
-    values: Iterable[int] | None = None,
-    reviewed_by: str = "ui",
-    dismiss: bool = False,
-) -> JournalCell:
-    """Ручная правка ячейки: заменить оценки, пометить проверенной, пересчитать журнал.
-
-    ``values`` (если передан) имеет приоритет над разбором ``raw_text``.
-    ``dismiss=True`` отклоняет предложение проверочной модели: оценки ведущей
-    модели не меняются, ячейка считается проверенной.
-    """
-    cell = db.get(JournalCell, cell_id)
-    if cell is None:
-        raise ValueError(f"Ячейка {cell_id} не найдена")
-
-    if dismiss:
-        cell.needs_review = False
-        cell.candidates_json = None
-        cell.reviewed_by = reviewed_by
-        cell.reviewed_at = _now()
-        db.flush()
-        return cell
-
-    if raw_text is not None:
-        cell.raw_text = str(raw_text)
-    elif values is not None:
-        cell.raw_text = " ".join(str(v) for v in values)
-
-    new_values: list[int]
-    if values is not None:
-        lo, hi = (2, 5) if cell.is_final else (1, 5)
-        new_values = []
-        for v in values:
-            iv = int(v)
-            if not (lo <= iv <= hi):
-                raise ValueError(f"Недопустимая оценка {iv} (для этой колонки допустимо {lo}..{hi})")
-            new_values.append(iv)
-    else:
-        parsed = normalize_cell(cell.raw_text or "", is_final=cell.is_final, min_confidence=0.0)
-        new_values = list(parsed.values)
-
-    db.execute(delete(Grade).where(Grade.cell_id == cell.id))
-    for v in new_values:
-        db.add(Grade(
-            cell_id=cell.id, student_id=cell.student_id, journal_id=cell.journal_id,
-            column_id=cell.column_id, value=v, is_final=bool(cell.is_final), source="manual",
-        ))
-    cell.needs_review = False
-    cell.candidates_json = None  # спорная ячейка разрешена пользователем
-    cell.reviewed_by = reviewed_by
-    cell.reviewed_at = _now()
-    cell.confidence = 1.0
-    db.flush()
-    recalc_journal(db, cell.journal_id)
-    db.flush()
-    return cell
-
-
-# --------------------------------------------------------------------------- #
-# Итоговость колонки (ручная отметка занятия как итогового)
-# --------------------------------------------------------------------------- #
-
-def set_column_kind(db: Session, column_id: int, kind: str) -> tuple[JournalColumn, int]:
-    """Сменить тип колонки: ``lesson`` (занятие), ``final`` (итоговая) или ``credit`` (зачёт).
-
-    Признак ``is_final`` синхронно проставляется колонке, её ячейкам и оценкам;
-    тип ``credit`` в расчёте идёт отдельной средней и прибавляется к итогу.
-    Возвращает ``(колонка, сколько оценок «1» в итоговой колонке не учитывается)``.
-    """
-    if kind not in ("lesson", "final", "credit"):
-        raise ValueError(f"Неизвестный тип колонки: {kind}")
-    col = db.get(JournalColumn, column_id)
-    if col is None:
-        raise ValueError(f"Колонка {column_id} не найдена")
-
-    flag = kind == "final"
-    col.is_final = flag
-    col.kind = kind
-    if kind != "lesson":
-        col.lesson_no = None
-    db.execute(
-        update(JournalCell).where(JournalCell.column_id == column_id).values(is_final=flag)
-    )
-    db.execute(
-        update(Grade).where(Grade.column_id == column_id).values(is_final=flag)
-    )
-    db.flush()
-    if kind == "lesson":
-        # Вернули в занятия (или убираем из занятия): номер по позиции среди колонок.
-        _renumber_lessons(list(db.scalars(
-            select(JournalColumn)
-            .where(JournalColumn.journal_id == col.journal_id)
-            .order_by(JournalColumn.col_idx, JournalColumn.id)
-        )))
-        db.flush()
-    ignored_ones = 0
-    if flag:
-        ignored_ones = int(db.scalar(
-            select(func.count()).select_from(Grade).where(
-                Grade.column_id == column_id, Grade.value < 2
-            )
-        ) or 0)
-    recalc_journal(db, col.journal_id)
-    db.flush()
-    return col, ignored_ones
-
-
-def set_column_final(db: Session, column_id: int, is_final: bool) -> tuple[JournalColumn, int]:
-    """Совместимость: ``True`` -> итоговая, ``False`` -> занятие."""
-    return set_column_kind(db, column_id, "final" if is_final else "lesson")
-
-
-# --------------------------------------------------------------------------- #
-# Добавление и удаление колонок
-# --------------------------------------------------------------------------- #
-
-_COLUMN_PREFIXES = {"lesson": "Занятие", "final": "Итоговая", "credit": "Зачёт"}
-
-
-def _reindex_columns(db: Session, journal_id: int) -> list[JournalColumn]:
-    """Перенумеровать колонки журнала 0..n-1 (двухфазно, чтобы не нарушить уникальность)."""
-    cols = list(db.scalars(
-        select(JournalColumn)
-        .where(JournalColumn.journal_id == journal_id)
-        .order_by(JournalColumn.col_idx, JournalColumn.id)
-    ))
-    for i, col in enumerate(cols):
-        col.col_idx = -(i + 1)
-    db.flush()
-    for i, col in enumerate(cols):
-        col.col_idx = i
-    db.flush()
-    for col in cols:
-        db.execute(
-            update(JournalCell).where(JournalCell.column_id == col.id).values(col_idx=col.col_idx)
-        )
-    _renumber_lessons(cols)
-    db.flush()
-    return cols
-
-
-def _renumber_lessons(cols: Sequence[JournalColumn]) -> None:
-    """Перенумеровать занятия 0..k-1 в порядке колонок.
-
-    Соседние колонки одного занятия (одинаковый ``lesson_no``) сохраняют общий номер;
-    колонка-занятие без номера (``None``) образует новое занятие; итоговые и зачётные
-    колонки номер не получают. Заголовки вида «Занятие N» обновляются под новый номер.
-    """
-    next_no = 0
-    prev_old: int | None = None
-    prev_new: int | None = None
-    prev_is_lesson = False
-    for col in cols:
-        if col.kind != "lesson":
-            col.lesson_no = None
-            prev_is_lesson = False
-            prev_old = prev_new = None
-            continue
-        old = col.lesson_no
-        if prev_is_lesson and old is not None and old == prev_old:
-            new = prev_new
-        else:
-            new = next_no
-            next_no += 1
-        col.lesson_no = new
-        if old is not None and col.header_raw == f"{_COLUMN_PREFIXES['lesson']} {old + 1}":
-            col.header_raw = f"{_COLUMN_PREFIXES['lesson']} {new + 1}"
-        prev_old, prev_new, prev_is_lesson = old, new, True
-
-
-def add_column(
-    db: Session,
-    journal_id: int,
-    *,
-    kind: str = "lesson",
-    header_raw: str | None = None,
-) -> JournalColumn:
-    """Добавить колонку в конец журнала и пустые ячейки для всех его студентов."""
-    if kind not in _COLUMN_PREFIXES:
-        raise ValueError(f"Неизвестный тип колонки: {kind}")
-    journal = db.get(Journal, journal_id)
-    if journal is None:
-        raise ValueError(f"Журнал {journal_id} не найден")
-
-    existing = list(db.scalars(select(JournalColumn).where(JournalColumn.journal_id == journal_id)))
-    next_idx = max((c.col_idx for c in existing), default=-1) + 1
-    if kind == "lesson":
-        lesson_no: int | None = max((c.lesson_no for c in existing if c.lesson_no is not None), default=-1) + 1
-        default_header = f"{_COLUMN_PREFIXES['lesson']} {lesson_no + 1}"
-    else:
-        lesson_no = None
-        same_kind = sum(1 for c in existing if c.kind == kind)
-        default_header = f"{_COLUMN_PREFIXES[kind]} {same_kind + 1}"
-    header = (header_raw or "").strip() or default_header
-    flag = kind == "final"
-
-    col = JournalColumn(
-        journal_id=journal_id, col_idx=next_idx, header_raw=header[:512],
-        is_final=flag, kind=kind, lesson_no=lesson_no,
-    )
-    db.add(col)
-    db.flush()
-
-    student_ids = set(db.scalars(select(JournalCell.student_id).where(JournalCell.journal_id == journal_id)))
-    student_ids |= set(db.scalars(
-        select(StudentResultRow.student_id).where(StudentResultRow.journal_id == journal_id)
-    ))
-    for student_id in sorted(student_ids):
-        db.add(JournalCell(
-            journal_id=journal_id, student_id=student_id, column_id=col.id,
-            row_idx=0, col_idx=next_idx, raw_text="", is_final=flag, needs_review=False,
-        ))
-    db.flush()
-    recalc_journal(db, journal_id)
-    db.flush()
-    return col
-
-
-def remove_column(db: Session, column_id: int) -> dict[str, Any]:
-    """Удалить колонку журнала вместе с её ячейками и оценками, пересчитать итоги."""
-    col = db.get(JournalColumn, column_id)
-    if col is None:
-        raise ValueError(f"Колонка {column_id} не найдена")
-    journal_id = col.journal_id
-    header = col.header_raw
-
-    n_grades = int(db.execute(
-        delete(Grade).where(Grade.column_id == column_id)
-    ).rowcount or 0)
-    n_cells = int(db.execute(
-        delete(JournalCell).where(JournalCell.column_id == column_id)
-    ).rowcount or 0)
-    db.execute(delete(JournalColumn).where(JournalColumn.id == column_id))
-    db.flush()
-
-    cols = _reindex_columns(db, journal_id)
-    recalc_journal(db, journal_id)
-    db.flush()
-    return {
-        "journal_id": journal_id,
-        "column_id": column_id,
-        "header_raw": header,
-        "cells": n_cells,
-        "grades": n_grades,
-        "columns": len(cols),
-    }
-
-
-# --------------------------------------------------------------------------- #
 # Чтение: сетка для UI и отчёт
 # --------------------------------------------------------------------------- #
+
+def _counts_dict(row: StudentResultRow) -> dict[str, int]:
+    return {k: int(getattr(row, k) or 0) for k in COUNT_FIELDS}
+
+
+def _second_dict(row: StudentResultRow) -> dict[str, int] | None:
+    if not row.second_json:
+        return None
+    try:
+        data = json.loads(row.second_json)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {k: int(data.get(k, 0) or 0) for k in COUNT_FIELDS}
+
 
 def _result_to_dict(res: StudentResultRow | StudentResult | None) -> dict[str, Any] | None:
     if res is None:
         return None
     if isinstance(res, StudentResultRow):
+        counts = _counts_dict(res)
         return {
+            **counts,
+            "counts": counts,
+            "second": _second_dict(res),
             "cnt2": res.cnt2, "cnt3": res.cnt3, "cnt4": res.cnt4, "cnt5": res.cnt5,
             "n_regular": res.n_regular,
             "avg_regular": None if res.avg_regular is None else float(res.avg_regular),
@@ -845,7 +678,16 @@ def _result_to_dict(res: StudentResultRow | StudentResult | None) -> dict[str, A
             "no_final": res.n_final == 0,
         }
     d = res.as_dict()
+    rc, fc = res.regular_counts, res.final_counts
+    counts = {
+        "reg2": rc.get(2, 0), "reg3": rc.get(3, 0), "reg4": rc.get(4, 0), "reg5": rc.get(5, 0),
+        "reg_nb": res.regular_nb,
+        "fin2": fc.get(2, 0), "fin3": fc.get(3, 0), "fin4": fc.get(4, 0), "fin5": fc.get(5, 0),
+    }
     return {
+        **counts,
+        "counts": counts,
+        "second": None,
         "cnt2": d["cnt2"], "cnt3": d["cnt3"], "cnt4": d["cnt4"], "cnt5": d["cnt5"],
         "n_regular": d["n_regular"], "avg_regular": d["avg_regular"],
         "n_final": d["n_final"], "avg_final": d["avg_final"],
@@ -854,9 +696,9 @@ def _result_to_dict(res: StudentResultRow | StudentResult | None) -> dict[str, A
     }
 
 
-def _journal_warnings(columns: Sequence[JournalColumn], rows: Sequence[StudentResultRow]) -> list[str]:
+def _journal_warnings(rows: Sequence[StudentResultRow]) -> list[str]:
     warnings: list[str] = []
-    if columns and not any(c.is_final for c in columns):
+    if rows and all(r.n_final == 0 for r in rows) and any(r.n_regular for r in rows):
         warnings.append("Итоговые колонки не найдены — итог считается только по обычным оценкам.")
     no_final = sum(1 for r in rows if r.status == "no_final")
     if no_final:
@@ -868,94 +710,39 @@ def _journal_warnings(columns: Sequence[JournalColumn], rows: Sequence[StudentRe
 
 
 def build_grid(db: Session, journal_id: int) -> dict[str, Any]:
-    """Таблица «студент × колонка» для UI проверки."""
+    """Таблица счётчиков «студент × количества оценок» для UI."""
     journal = db.get(Journal, journal_id)
     if journal is None:
         raise ValueError(f"Журнал {journal_id} не найден")
 
-    columns = list(db.scalars(
-        select(JournalColumn).where(JournalColumn.journal_id == journal_id).order_by(JournalColumn.col_idx)
-    ))
     results = {
         r.student_id: r
         for r in db.scalars(select(StudentResultRow).where(StudentResultRow.journal_id == journal_id))
     }
-    student_ids = sorted(
-        set(db.scalars(select(JournalCell.student_id).where(JournalCell.journal_id == journal_id)))
-        | set(results)
-    )
+    student_ids = sorted(results)
     students = {
         s.id: s for s in db.scalars(select(Student).where(Student.id.in_(student_ids)))
     } if student_ids else {}
-
-    grades_rows = db.execute(
-        select(Grade.cell_id, Grade.value).where(Grade.journal_id == journal_id)
-    ).all()
-    grades_by_cell: dict[int, list[int]] = defaultdict(list)
-    for cell_id, value in grades_rows:
-        grades_by_cell[cell_id].append(int(value))
-
-    cells = list(db.scalars(select(JournalCell).where(JournalCell.journal_id == journal_id)))
-    cells_by_student: dict[int, dict[int, JournalCell]] = defaultdict(dict)
-    for c in cells:
-        cells_by_student[c.student_id][c.column_id] = c
 
     ordered_students = sorted(
         students.values(), key=lambda s: (s.number is None, s.number or 0, s.full_name)
     )
     out_students = []
-    needs_review_total = 0
-    conflict_total = 0
+    discrepancy_count = 0
     for s in ordered_students:
-        out_cells = []
-        absence_cols: list[int] = []
-        for col in columns:
-            c = cells_by_student.get(s.id, {}).get(col.id)
-            values = sorted(grades_by_cell.get(c.id, [])) if c else []
-            raw_text = (c.raw_text if c else "") or ""
-            needs = bool(c.needs_review) if c else False
-            needs_review_total += int(needs)
-            candidates: list[dict[str, Any]] = []
-            if c is not None and c.candidates_json:
-                try:
-                    parsed_cands = json.loads(c.candidates_json)
-                    if isinstance(parsed_cands, list):
-                        candidates = parsed_cands
-                except ValueError:
-                    candidates = []
-            conflict = bool(candidates)
-            conflict_total += int(conflict)
-            # «нб» (и другие маркеры отсутствия) в ячейке без оценок.
-            is_absence = False
-            if c is not None and not values and raw_text.strip():
-                parsed = normalize_cell(raw_text, is_final=bool(col.is_final), min_confidence=0.0)
-                is_absence = parsed.reason == REASON_ABSENCE
-                if is_absence:
-                    absence_cols.append(col.col_idx + 1)
-            out_cells.append({
-                "id": c.id if c else None,
-                "column_id": col.id,
-                "col_idx": col.col_idx,
-                "raw_text": raw_text,
-                "confidence": (round(c.confidence, 3) if c and c.confidence is not None else None),
-                "needs_review": needs,
-                "conflict": conflict,
-                "candidates": candidates,
-                "is_final": bool(col.is_final),
-                "kind": col.kind,
-                "lesson_no": col.lesson_no,
-                "is_absence": is_absence,
-                "values": values,
-                "bbox": [c.bbox_x, c.bbox_y, c.bbox_w, c.bbox_h] if c and c.bbox_x is not None else None,
-                "reviewed_by": c.reviewed_by if c else None,
-            })
+        r = results.get(s.id)
+        d = _result_to_dict(r)
+        counts = _counts_dict(r) if r is not None else _empty_counts()
+        second = d.get("second") if d else None
+        if second and any(second.get(k, 0) != counts.get(k, 0) for k in COUNT_FIELDS):
+            discrepancy_count += 1
         out_students.append({
             "id": s.id, "number": s.number, "full_name": s.full_name,
-            "cells": out_cells, "result": _result_to_dict(results.get(s.id)),
-            "absence_count": len(absence_cols), "absence_cols": absence_cols,
+            "counts": counts,
+            "second": second,
+            "result": d,
         })
 
-    result_rows = [results[sid] for sid in results]
     warnings: list[str] = []
     if journal.warnings_json:
         try:
@@ -964,26 +751,24 @@ def build_grid(db: Session, journal_id: int) -> dict[str, Any]:
                 warnings.extend(str(w) for w in stored)
         except ValueError:
             pass
-    if conflict_total:
+    if discrepancy_count:
         warnings.append(
-            f"Проверочная модель предложила другой вариант в {conflict_total} ячейк(ах) — они подсвечены оранжевым, "
-            "подтвердите или отклоните предложение под ячейкой."
+            f"Проверочная модель дала другие количества оценок у {discrepancy_count} студент(ов) — "
+            "расхождения подсвечены на счётчиках."
         )
-    warnings.extend(_journal_warnings(columns, result_rows))
+    warnings.extend(_journal_warnings(list(results.values())))
     # Предупреждение о нераспознанных данных — только после попытки распознавания,
     # а не сразу после загрузки фото.
-    if journal.status in ("recognized", "failed") and not columns and not ordered_students:
+    if journal.status in ("recognized", "failed") and not ordered_students:
         warnings.insert(
             0,
-            "Данные не распознаны: OCR не вернул ни студентов, ни колонок. "
+            "Данные не распознаны: OCR не вернул ни студентов, ни оценок. "
             "Попробуйте распознать фото ещё раз или загрузите ручной разбор.",
         )
     return {
         "journal": _journal_dict(journal),
-        "columns": [_column_dict(c) for c in columns],
         "students": out_students,
-        "needs_review_count": needs_review_total,
-        "conflict_count": conflict_total,
+        "discrepancy_count": discrepancy_count,
         "warnings": warnings,
     }
 
@@ -1001,86 +786,40 @@ def _journal_dict(j: Journal) -> dict[str, Any]:
     }
 
 
-def _column_dict(c: JournalColumn) -> dict[str, Any]:
-    return {
-        "id": c.id, "col_idx": c.col_idx, "header_raw": c.header_raw,
-        "date": c.date.isoformat() if c.date else None,
-        "topic": c.topic, "is_final": bool(c.is_final), "kind": c.kind,
-        "lesson_no": c.lesson_no,
-    }
-
-
 def build_report(db: Session, journal_id: int) -> dict[str, Any]:
-    """Итоговая таблица для экспорта и сравнения с эталоном."""
+    """Итоговая таблица (счётчики + средние + итог) для экспорта и сравнения."""
     journal = db.get(Journal, journal_id)
     if journal is None:
         raise ValueError(f"Журнал {journal_id} не найден")
 
-    columns = list(db.scalars(
-        select(JournalColumn).where(JournalColumn.journal_id == journal_id).order_by(JournalColumn.col_idx)
-    ))
     results = {
         r.student_id: r
         for r in db.scalars(select(StudentResultRow).where(StudentResultRow.journal_id == journal_id))
     }
-    student_ids = sorted(set(results) | set(
-        db.scalars(select(JournalCell.student_id).where(JournalCell.journal_id == journal_id))
-    ))
+    student_ids = sorted(results)
     students = {
         s.id: s for s in db.scalars(select(Student).where(Student.id.in_(student_ids)))
     } if student_ids else {}
-
-    grade_rows = db.execute(
-        select(Grade.student_id, Grade.value, Grade.is_final, JournalColumn.kind)
-        .select_from(Grade)
-        .outerjoin(JournalColumn, Grade.column_id == JournalColumn.id)
-        .where(Grade.journal_id == journal_id)
-    ).all()
-    grades_by_student: dict[int, tuple[list[int], list[int], list[int]]] = defaultdict(lambda: ([], [], []))
-    for sid, value, is_final, kind in grade_rows:
-        if kind == "credit":
-            grades_by_student[sid][2].append(int(value))
-        elif is_final:
-            grades_by_student[sid][1].append(int(value))
-        else:
-            grades_by_student[sid][0].append(int(value))
 
     ordered = sorted(students.values(), key=lambda s: (s.number is None, s.number or 0, s.full_name))
     rows_out: list[dict[str, Any]] = []
     for s in ordered:
         r = results.get(s.id)
-        regular, final, credit = grades_by_student.get(s.id, ([], [], []))
         if r is None:
-            # На всякий случай считаем «на лету», если материализация отстала.
-            res = compute_student(regular, final, credit_grades=credit)
-            rdict = _result_to_dict(res)
-            assert rdict is not None
-            rdict["status_label"] = GRADE_STATUS_LABELS.get(rdict["status"], rdict["status"])
-            rdict["regular_grades"] = sorted(regular)
-            rdict["final_grades"] = sorted(final)
-            rdict["credit_grades"] = sorted(credit)
-            rows_out.append({"student_id": s.id, "number": s.number, "full_name": s.full_name, **rdict})
-            continue
-        d = _result_to_dict(r)
+            res = compute_from_counts({}, {})
+            d = _result_to_dict(res)
+        else:
+            d = _result_to_dict(r)
         assert d is not None
         d["status_label"] = GRADE_STATUS_LABELS.get(d["status"], d["status"])
         d["itog"] = d["final_score"]
-        d["regular_grades"] = sorted(regular)
-        d["final_grades"] = sorted(final)
-        d["credit_grades"] = sorted(credit)
         rows_out.append({"student_id": s.id, "number": s.number, "full_name": s.full_name, **d})
 
     return {
         "journal": _journal_dict(journal),
         "generated_at": _now().isoformat(),
-        "columns": [_column_dict(c) for c in columns],
         "rows": rows_out,
-        "warnings": _journal_warnings(columns, list(results.values())),
-        "needs_review_count": int(db.scalar(
-            select(func.count()).select_from(JournalCell).where(
-                JournalCell.journal_id == journal_id, JournalCell.needs_review.is_(True)
-            )
-        ) or 0),
+        "warnings": _journal_warnings(list(results.values())),
     }
 
 

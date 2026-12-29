@@ -1,4 +1,4 @@
-"""Экспорт отчётов: JSON / CSV / XLSX."""
+"""Экспорт отчётов: JSON / CSV / XLSX (по счётчикам оценок)."""
 from __future__ import annotations
 
 import csv
@@ -10,12 +10,18 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+COUNT_FIELDS = ("reg2", "reg3", "reg4", "reg5", "reg_nb", "fin2", "fin3", "fin4", "fin5")
+COUNT_HEADERS = [
+    "Обычных 2", "Обычных 3", "Обычных 4", "Обычных 5", "НБ",
+    "Итоговых 2", "Итоговых 3", "Итоговых 4", "Итоговых 5",
+]
+
 REPORT_HEADERS = [
-    "№", "ФИО", "2", "3", "4", "5",
+    "№", "ФИО", *COUNT_HEADERS,
     "Обычных", "Средняя обычных", "Итоговых", "Средняя итоговых", "Зачёт", "Итог", "Статус",
 ]
 REPORT_KEYS = [
-    "number", "full_name", "cnt2", "cnt3", "cnt4", "cnt5",
+    "number", "full_name", *COUNT_FIELDS,
     "n_regular", "avg_regular", "n_final", "avg_final", "avg_credit", "final_score", "status_label",
 ]
 
@@ -65,7 +71,7 @@ def _style_sheet(ws, headers: list[str], widths: list[int], *, final_cols: set[i
                 cell.fill = final_fill
 
 
-def report_to_xlsx(report: dict[str, Any], grid: dict[str, Any] | None = None) -> bytes:
+def report_to_xlsx(report: dict[str, Any]) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = "Итоги"
@@ -77,28 +83,29 @@ def report_to_xlsx(report: dict[str, Any], grid: dict[str, Any] | None = None) -
         for c, key in enumerate(REPORT_KEYS, start=1):
             ws.cell(row=r, column=c, value=_cell_value(row, key))
 
-    _style_sheet(ws, REPORT_HEADERS, [5, 38, 6, 6, 6, 6, 9, 16, 9, 16, 10, 8, 16], final_cols={12})
+    _style_sheet(
+        ws, REPORT_HEADERS,
+        [5, 38, 9, 9, 9, 9, 7, 10, 10, 10, 10, 9, 16, 9, 16, 10, 8, 16],
+        final_cols={17},
+    )
 
-    # Второй лист — сырые ячейки для проверки (если передан grid).
-    if grid:
-        ws2 = wb.create_sheet("Сырые ячейки")
-        cols = grid.get("columns", [])
-        headers = ["№", "ФИО"] + [
-            (c.get("header_raw") or f"Колонка {i + 1}")
-            + (" (итог.)" if c.get("kind") == "final" or c.get("is_final") else "")
-            + (" (зачёт)" if c.get("kind") == "credit" else "")
-            for i, c in enumerate(cols)
-        ] + ["Итог"]
+    # Второй лист — количества по проверочной модели у студентов с расхождениями.
+    discrepant = [
+        row for row in report.get("rows", [])
+        if row.get("second") and any(row.get("second", {}).get(k, 0) != row.get(k, 0) for k in COUNT_FIELDS)
+    ]
+    if discrepant:
+        ws2 = wb.create_sheet("Расхождения")
+        headers = ["№", "ФИО", *COUNT_HEADERS]
         for c, h in enumerate(headers, start=1):
             ws2.cell(row=1, column=c, value=h)
-        for r, st in enumerate(grid.get("students", []), start=2):
-            ws2.cell(row=r, column=1, value=st.get("number"))
-            ws2.cell(row=r, column=2, value=st.get("full_name"))
-            for i, cell in enumerate(st.get("cells", [])):
-                ws2.cell(row=r, column=3 + i, value=cell.get("raw_text") or "")
-            res = st.get("result") or {}
-            ws2.cell(row=r, column=3 + len(cols), value=res.get("final_score"))
-        _style_sheet(ws2, headers, [5, 34] + [11] * len(cols) + [8])
+        for r, row in enumerate(discrepant, start=2):
+            ws2.cell(row=r, column=1, value=row.get("number"))
+            ws2.cell(row=r, column=2, value=row.get("full_name"))
+            second = row.get("second") or {}
+            for i, key in enumerate(COUNT_FIELDS):
+                ws2.cell(row=r, column=3 + i, value=second.get(key, 0))
+        _style_sheet(ws2, headers, [5, 38] + [10] * len(COUNT_FIELDS))
 
     bio = io.BytesIO()
     wb.save(bio)

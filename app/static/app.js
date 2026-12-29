@@ -55,12 +55,12 @@
     no_data: "нет оценок",
     credit_only: "только зачёт",
   };
-  const COLUMN_KINDS = [
-    { value: "lesson", label: "Занятие" },
-    { value: "final", label: "Итоговая" },
-    { value: "credit", label: "Зачёт" },
+  const REG_FIELDS = [
+    ["reg2", "2"], ["reg3", "3"], ["reg4", "4"], ["reg5", "5"], ["reg_nb", "нб"],
   ];
-  const COLUMN_KIND_LABELS = { lesson: "занятие", final: "итоговая", credit: "зачёт" };
+  const FIN_FIELDS = [
+    ["fin2", "2"], ["fin3", "3"], ["fin4", "4"], ["fin5", "5"],
+  ];
 
   // ---------------------------------------------------------------- utils
   function toast(message, isError) {
@@ -363,11 +363,9 @@
       showRecogProgress(null);
     }
 
-    const totalCells = grid.students.reduce((n, s) => n + s.cells.length, 0);
     $("#journal-progress").textContent = grid.students.length
-      ? `${grid.students.length} студентов · ${grid.columns.length} колонок · ${totalCells} ячеек` +
-        (grid.conflict_count ? ` · расхождений моделей: ${grid.conflict_count}` : "") +
-        (grid.needs_review_count ? ` · требуют проверки: ${grid.needs_review_count}` : "")
+      ? `${grid.students.length} студентов · счётчики оценок` +
+        (grid.discrepancy_count ? ` · расхождений с проверочной моделью: ${grid.discrepancy_count}` : "")
       : "Данных распознавания пока нет";
 
     // фото (открывается в модальном окне по кнопке «Фото журнала» и по иконке в панели таблицы)
@@ -400,112 +398,9 @@
     renderTable(grid);
   }
 
-  function candidateLabel(cand) {
-    const txt = (cand.raw_text || "").trim();
-    return txt || "пусто";
-  }
-
-  function cellTitle(cell) {
-    let title =
-      `Сырой текст: «${cell.raw_text || ""}»\n` +
-      `Оценки: ${cell.values && cell.values.length ? cell.values.join(", ") : "нет"}\n` +
-      `Уверенность: ${cell.confidence != null ? Math.round(cell.confidence * 100) + "%" : "—"}` +
-      (cell.needs_review ? "\n⚠ Требует проверки" : "") +
-      (cell.reviewed_by ? `\nПроверено: ${cell.reviewed_by}` : "");
-    if (cell.conflict && cell.candidates && cell.candidates.length) {
-      title += "\n⚠ Модели разошлись:";
-      cell.candidates.forEach((c) => {
-        const conf = c.confidence != null ? ` (${Math.round(c.confidence * 100)}%)` : "";
-        title += `\n  ${c.model}: ${candidateLabel(c)}${conf}${c.primary ? " ← ведущая" : ""}`;
-      });
-    }
-    return title;
-  }
-
-  // Одно поле = одна целая оценка. «4+», «4-» и дефис приводим к целому/пустому.
-  function parseGradeToken(raw) {
-    const s = String(raw)
-      .trim()
-      .replace(/[+＋]/g, "")
-      .replace(/[–—−\-]/g, "")
-      .trim();
-    if (!s) return null;
-    if (!/^\d+$/.test(s)) return NaN;
-    return parseInt(s, 10);
-  }
-
-  function fillCellInputs(box, cell) {
-    box.innerHTML = "";
-    const values = Array.isArray(cell.values) ? cell.values : [];
-    const raw = (cell.raw_text || "").trim();
-    const emptyPlaceholder = raw ? (raw.length > 5 ? raw.slice(0, 5) + "…" : raw) : "·";
-
-    const addInput = (value, placeholder) => {
-      const input = document.createElement("input");
-      input.className = "cell-input";
-      input.type = "text";
-      input.inputMode = "numeric";
-      input.autocomplete = "off";
-      input.value = value == null ? "" : String(value);
-      input.placeholder = placeholder || "·";
-      input.dataset.cellId = cell.id;
-      input.title = cellTitle(cell);
-      input.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") { ev.preventDefault(); input.blur(); }
-        if (ev.key === "Escape") { ev.preventDefault(); fillCellInputs(box, cell); }
-      });
-      input.addEventListener("change", () => saveCell(cell, box));
-      box.appendChild(input);
-      return input;
-    };
-
-    if (values.length) {
-      values.forEach((v) => addInput(v, "·"));
-    } else {
-      addInput("", emptyPlaceholder);
-    }
-
-    const addBtn = el("button", "cell-add", "+");
-    addBtn.type = "button";
-    addBtn.tabIndex = -1;
-    addBtn.title = "Добавить ещё одну оценку в ячейку";
-    addBtn.addEventListener("click", () => {
-      const inp = addInput("", "·");
-      inp.focus();
-    });
-    box.appendChild(addBtn);
-  }
-
-  function columnKind(c) {
-    return c.kind || (c.is_final ? "final" : "lesson");
-  }
-
-  function columnLabel(c, i) {
-    const kind = columnKind(c);
-    if (kind === "lesson") {
-      return `Занятие ${c.lesson_no != null ? c.lesson_no + 1 : i + 1}`;
-    }
-    return `${COLUMN_KIND_LABELS[kind] || kind} ${i + 1}`;
-  }
-
   function renderTable(grid) {
     const table = $("#grid-table");
     table.innerHTML = "";
-
-    // Группы колонок: у одного занятия 1–2 соседних столбца (одинаковый lesson_no).
-    const groups = [];
-    grid.columns.forEach((c, i) => {
-      const kind = columnKind(c);
-      const last = groups[groups.length - 1];
-      if (
-        kind === "lesson" && c.lesson_no != null &&
-        last && last.kind === "lesson" && last.lesson_no === c.lesson_no
-      ) {
-        last.items.push({ c, i });
-      } else {
-        groups.push({ kind, lesson_no: c.lesson_no, startIdx: i, items: [{ c, i }] });
-      }
-    });
 
     const thead = document.createElement("thead");
     const groupRow = document.createElement("tr");
@@ -519,66 +414,23 @@
     thName.rowSpan = 2;
     groupRow.appendChild(thName);
 
-    const kindOrdinal = { lesson: 0, final: 0, credit: 0 };
-    groups.forEach((g) => {
-      const first = g.items[0].c;
-      const kind = g.kind;
-      kindOrdinal[kind] += 1;
-      const ordinal = kindOrdinal[kind];
-      let label;
-      if (kind === "lesson") {
-        label = `Зан. ${g.lesson_no != null ? g.lesson_no + 1 : g.startIdx + 1}`;
-      } else if (kind === "final") {
-        label = `Итог ${ordinal}`;
-      } else {
-        label = `Зачёт ${ordinal}`;
-      }
-      const groupCls =
-        (kind === "final" ? "final-col" : kind === "credit" ? "credit-col" : "lesson-group") +
-        (g.items.length > 1 ? " lesson-pair" : "");
-      const gth = el("th", groupCls, label);
-      gth.colSpan = g.items.length;
-      gth.title =
-        (first.header_raw || "") +
-        (g.items.length > 1 ? ` (занятие из ${g.items.length} столбцов)` : "") +
-        ` — ${COLUMN_KIND_LABELS[kind] || kind} колонка`;
-      groupRow.appendChild(gth);
+    const thReg = el("th", "lesson-group", "Обычные");
+    thReg.colSpan = REG_FIELDS.length;
+    thReg.title = "Количества обычных оценок (2, 3, 4, 5) и пропусков «нб»";
+    groupRow.appendChild(thReg);
+    const thFin = el("th", "final-col", "Итоговые");
+    thFin.colSpan = FIN_FIELDS.length;
+    thFin.title = "Количества итоговых оценок (2, 3, 4, 5)";
+    groupRow.appendChild(thFin);
 
-      g.items.forEach(({ c, i }, posInGroup) => {
-        const pairCls = g.items.length > 1
-          ? (posInGroup === 0 ? " pair-start" : posInGroup === g.items.length - 1 ? " pair-end" : "")
-          : "";
-        const th = el("th", groupCls + pairCls);
-        th.title = (c.header_raw || "") + " (" + (COLUMN_KIND_LABELS[kind] || kind) + " колонка)";
-        const head = el("div", "col-head");
-        if (g.items.length > 1) {
-          const sub = el("span", "col-sub", `${posInGroup + 1}/${g.items.length}`);
-          sub.title = `Столбец ${posInGroup + 1} из ${g.items.length} занятия`;
-          head.appendChild(sub);
-        }
-        const colDel = el("button", "col-del", "✕");
-        colDel.type = "button";
-        colDel.title = "Удалить колонку вместе с её оценками";
-        colDel.setAttribute("aria-label", `Удалить колонку ${label}${g.items.length > 1 ? ` (столбец ${posInGroup + 1})` : ""}`);
-        colDel.addEventListener("click", () => deleteColumn(c, i));
-        head.appendChild(colDel);
-        th.appendChild(head);
-        const select = document.createElement("select");
-        select.className = "col-kind-select";
-        select.title = "Тип колонки: занятие, итоговая или зачёт";
-        COLUMN_KINDS.forEach((k) => {
-          const opt = document.createElement("option");
-          opt.value = k.value;
-          opt.textContent = k.label;
-          if (k.value === kind) opt.selected = true;
-          select.appendChild(opt);
-        });
-        select.addEventListener("change", () => changeColumnKind(c, select));
-        th.appendChild(select);
-        colRow.appendChild(th);
-      });
+    REG_FIELDS.forEach(([, label]) => {
+      colRow.appendChild(el("th", "lesson-group", label));
     });
-    ["2", "3", "4", "5", "Ср. обычных", "Ср. итоговых", "Итог", "Статус"].forEach((label, idx) => {
+    FIN_FIELDS.forEach(([, label]) => {
+      colRow.appendChild(el("th", "final-col", label));
+    });
+
+    ["Обычных", "Ср. обычных", "Итоговых", "Ср. итоговых", "Итог", "Статус"].forEach((label, idx) => {
       const th = el("th", "result-col" + (idx === 0 ? " result-start" : ""), label);
       th.rowSpan = 2;
       groupRow.appendChild(th);
@@ -591,13 +443,15 @@
     if (!grid.students.length) {
       const tr = document.createElement("tr");
       const td = el("td", "muted", "Нет данных: загрузите эталон или распознайте фото.");
-      td.colSpan = 2 + grid.columns.length + 8;
+      td.colSpan = 2 + REG_FIELDS.length + FIN_FIELDS.length + 6;
       td.style.padding = "24px";
       tr.appendChild(td);
       tbody.appendChild(tr);
     }
 
     for (const st of grid.students) {
+      const counts = st.counts || {};
+      const second = st.second || null;
       const tr = document.createElement("tr");
       tr.appendChild(el("td", "sticky-num", st.number != null ? String(st.number) : ""));
       const nameTd = el("td", "sticky-name name");
@@ -610,85 +464,78 @@
       nameTd.appendChild(delBtn);
       tr.appendChild(nameTd);
 
-      st.cells.forEach((cell) => {
-        const td = el("td");
-        const hasValues = cell.values && cell.values.length > 0;
-        const kind = cell.kind || (cell.is_final ? "final" : "lesson");
-        td.className =
-          (kind === "final" ? "final-col " : kind === "credit" ? "credit-col " : "") +
-          (cell.conflict ? "conflict " : "") +
-          (cell.needs_review ? "needs-review " : "") + (hasValues ? "" : "cell-empty ");
-        if (cell.id == null) {
-          td.appendChild(document.createTextNode("—"));
-        } else {
-          const box = el("div", "cell-inputs");
-          fillCellInputs(box, cell);
-          td.appendChild(box);
-          if (cell.conflict && cell.candidates && cell.candidates.length) {
-            td.appendChild(candidateBox(cell));
-          }
+      const addCountCell = (field, isFinal) => {
+        const value = Number(counts[field] || 0);
+        const secondValue = second ? Number(second[field] || 0) : null;
+        const mismatch = second != null && secondValue !== value;
+        const td = el("td", "count-cell" + (isFinal ? " final-col" : "") + (mismatch ? " conflict" : ""));
+        const input = document.createElement("input");
+        input.className = "cell-input count-input";
+        input.type = "number";
+        input.min = "0";
+        input.step = "1";
+        input.inputMode = "numeric";
+        input.autocomplete = "off";
+        input.value = String(value);
+        input.dataset.field = field;
+        input.title = "Количество" + (isFinal ? " итоговых " : " обычных ") + "оценок: целое число ≥ 0";
+        input.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") { ev.preventDefault(); input.blur(); }
+          if (ev.key === "Escape") { ev.preventDefault(); loadGrid(); }
+        });
+        input.addEventListener("change", () => saveCounts(st, tr));
+        td.appendChild(input);
+        if (mismatch) {
+          const note = el("span", "second-note", String(secondValue));
+          note.title = `Проверочная модель насчитала ${secondValue} (основная: ${value})`;
+          td.appendChild(note);
         }
         tr.appendChild(td);
-      });
+      };
+      REG_FIELDS.forEach(([field]) => addCountCell(field, false));
+      FIN_FIELDS.forEach(([field]) => addCountCell(field, true));
 
       const r = st.result || {};
       const num = (v) => (v === null || v === undefined ? "—" : v);
-      tr.appendChild(el("td", "result-col result-start", String(num(r.cnt2))));
-      tr.appendChild(el("td", "result-col", String(num(r.cnt3))));
-      tr.appendChild(el("td", "result-col", String(num(r.cnt4))));
-      tr.appendChild(el("td", "result-col", String(num(r.cnt5))));
-      tr.appendChild(el("td", "result-col", r.avg_regular != null ? r.avg_regular.toFixed(2) : "—"));
-      tr.appendChild(el("td", "result-col", r.avg_final != null ? r.avg_final.toFixed(2) : "—"));
-      const itogTd = el("td", "result-col itog", r.final_score != null ? r.final_score.toFixed(1) : "—");
-      if (st.absence_count) {
-        const badge = el("span", "absence-badge", "нб");
-        badge.title =
-          `Есть пропуски (нб): ${st.absence_count}` +
-          (st.absence_cols && st.absence_cols.length ? ` (колонки ${st.absence_cols.join(", ")})` : "");
-        itogTd.appendChild(badge);
-      }
-      tr.appendChild(itogTd);
+      const fixed = (v, digits) => (v === null || v === undefined ? "—" : Number(v).toFixed(digits));
+      tr.appendChild(el("td", "result-col result-start", String(num(r.n_regular))));
+      tr.appendChild(el("td", "result-col", fixed(r.avg_regular, 2)));
+      tr.appendChild(el("td", "result-col", String(num(r.n_final))));
+      tr.appendChild(el("td", "result-col", fixed(r.avg_final, 2)));
+      tr.appendChild(el("td", "result-col itog", fixed(r.final_score, 1)));
       tr.appendChild(el("td", "result-col status", RESULT_STATUS[r.status] || r.status || "—"));
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
   }
 
-  function candidateBox(cell) {
-    const box = el("div", "cell-candidates");
-    // В таблице уже стоит вариант ведущей модели (primary) — под ячейкой
-    // показываем только предложение проверочной модели с кнопками решения.
-    (cell.candidates || []).filter((cand) => !cand.primary).forEach((cand) => {
-      const label = candidateLabel(cand);
-      const conf = cand.confidence != null ? ` (${Math.round(cand.confidence * 100)}%)` : "";
-      const row = el("div", "cand-row");
-      const text = el("span", "cand-label", label);
-      text.title = `Проверочная модель ${cand.model}: ${label}${conf}`;
-
-      const ok = el("button", "cand-btn cand-confirm", "✓");
-      ok.type = "button";
-      ok.title = `Подтвердить вариант проверочной модели «${label}»`;
-      ok.setAttribute("aria-label", `Подтвердить «${label}» (вариант модели ${cand.model})`);
-      ok.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        chooseCandidate(cell, cand);
+  async function saveCounts(st, tr) {
+    if (!state.currentId) return;
+    const body = {};
+    for (const input of tr.querySelectorAll(".count-input")) {
+      const parsed = Number(String(input.value).trim() === "" ? "0" : input.value);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        toast("Количество должно быть целым числом ≥ 0", true);
+        await loadGrid();
+        return;
+      }
+      body[input.dataset.field] = parsed;
+    }
+    const prev = st.counts || {};
+    const changed = Object.keys(body).some((k) => Number(prev[k] || 0) !== body[k]);
+    if (!changed) return;
+    try {
+      await api(`/api/journals/${state.currentId}/students/${st.id}/counts`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
       });
-
-      const no = el("button", "cand-btn cand-dismiss", "✕");
-      no.type = "button";
-      no.title = "Отклонить: оставить оценку ведущей модели";
-      no.setAttribute("aria-label", "Отклонить предложение проверочной модели");
-      no.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        dismissCandidate(cell);
-      });
-
-      row.appendChild(text);
-      row.appendChild(ok);
-      row.appendChild(no);
-      box.appendChild(row);
-    });
-    return box;
+      toast("Счётчики сохранены, итог пересчитан");
+      await loadGrid();
+    } catch (e) {
+      toast("Не удалось сохранить счётчики: " + e.message, true);
+      await loadGrid();
+    }
   }
 
   async function deleteStudent(st) {
@@ -701,144 +548,6 @@
       await loadGrid();
     } catch (e) {
       toast("Не удалось убрать студента: " + e.message, true);
-    }
-  }
-
-  async function chooseCandidate(cell, cand) {
-    try {
-      const updated = await api(`/api/cells/${cell.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ raw_text: cand.raw_text || "", reviewed_by: "ui", action: "confirm" }),
-      });
-      toast(
-        "Принято: " +
-        (updated.values.length ? updated.values.join(", ") : "нет оценки") +
-        " (" + cand.model + ")"
-      );
-      await loadGrid();
-    } catch (e) {
-      toast("Не удалось сохранить выбор: " + e.message, true);
-    }
-  }
-
-  async function dismissCandidate(cell) {
-    try {
-      await api(`/api/cells/${cell.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reviewed_by: "ui", action: "dismiss" }),
-      });
-      toast("Предложение проверочной модели отклонено");
-      await loadGrid();
-    } catch (e) {
-      toast("Не удалось отклонить предложение: " + e.message, true);
-    }
-  }
-
-  async function saveCell(cell, box) {
-    const inputs = Array.from(box.querySelectorAll(".cell-input"));
-    const values = [];
-    for (const input of inputs) {
-      const parsed = parseGradeToken(input.value);
-      if (Number.isNaN(parsed)) {
-        toast(`Некорректная оценка «${input.value.trim()}»: введите одно целое число`, true);
-        fillCellInputs(box, cell);
-        return;
-      }
-      if (parsed === null) continue; // пустое поле / прочерк — оценки нет
-      const lo = cell.is_final ? 2 : 1;
-      if (parsed < lo || parsed > 5) {
-        toast(
-          `Оценка ${parsed} недопустима: для ${cell.is_final ? "итоговой колонки" : "занятия"} допустимо ${lo}–5`,
-          true
-        );
-        fillCellInputs(box, cell);
-        return;
-      }
-      values.push(parsed);
-    }
-
-    const sortNum = (arr) => arr.slice().sort((a, b) => a - b);
-    const prev = sortNum(cell.values || []);
-    const next = sortNum(values);
-    if (prev.length === next.length && prev.every((v, i) => v === next[i])) {
-      fillCellInputs(box, cell);
-      return;
-    }
-
-    try {
-      const updated = await api(`/api/cells/${cell.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ values, reviewed_by: "ui" }),
-      });
-      toast(
-        "Ячейка сохранена: " +
-        (updated.values.length ? updated.values.join(", ") : "нет оценок")
-      );
-      await loadGrid();
-    } catch (e) {
-      toast("Не удалось сохранить ячейку: " + e.message, true);
-      fillCellInputs(box, cell);
-    }
-  }
-
-  async function changeColumnKind(column, select) {
-    const next = select.value;
-    const prev = column.kind || (column.is_final ? "final" : "lesson");
-    select.disabled = true;
-    try {
-      const res = await api(`/api/columns/${column.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind: next }),
-      });
-      let msg = res.kind === "lesson"
-        ? `Занятие ${res.lesson_no != null ? res.lesson_no + 1 : column.col_idx + 1}: занятие`
-        : `Колонка ${column.col_idx + 1}: ` + (res.kind === "final" ? "итоговая" : "зачёт");
-      if (res.ignored_ones) {
-        msg += `. Оценки «1» в итоговой колонке не учитываются (${res.ignored_ones})`;
-      }
-      toast(msg);
-      await loadGrid();
-    } catch (e) {
-      select.value = prev;
-      select.disabled = false;
-      toast("Не удалось изменить тип колонки: " + e.message, true);
-    }
-  }
-
-  async function addColumn() {
-    if (!state.currentId) return;
-    try {
-      const res = await api(`/api/journals/${state.currentId}/columns`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind: "lesson" }),
-      });
-      if (res.kind === "lesson") {
-        toast(`Добавлена колонка: занятие ${res.lesson_no != null ? res.lesson_no + 1 : ""}`.trim());
-      } else {
-        toast(`Добавлена колонка: ${res.kind === "final" ? "итоговая" : "зачёт"}`);
-      }
-      await loadGrid();
-    } catch (e) {
-      toast("Не удалось добавить колонку: " + e.message, true);
-    }
-  }
-
-  async function deleteColumn(column, index) {
-    if (!state.currentId) return;
-    const kind = columnKind(column);
-    const label = columnLabel(column, index);
-    if (!window.confirm(`Удалить колонку «${label}»? Её оценки будут удалены, итоги пересчитаны.`)) return;
-    try {
-      const res = await api(`/api/columns/${column.id}`, { method: "DELETE" });
-      toast(`Колонка удалена: ${res.header_raw || label}`);
-      await loadGrid();
-    } catch (e) {
-      toast("Не удалось удалить колонку: " + e.message, true);
     }
   }
 
@@ -952,7 +661,7 @@
       // детальные сообщения (типы колонок и т.п.) выводятся в блоке предупреждений.
       const conflicts = (res.stats && res.stats.conflicts) || 0;
       toast(conflicts
-        ? `Проверочная модель предложила другой вариант в ${conflicts} ячейк(ах) — они подсвечены оранжевым, подтвердите или отклоните предложение под ячейкой.`
+        ? `Проверочная модель насчитала другие количества оценок (расхождений: ${conflicts}) — поля подсвечены оранжевым, под числом показано её значение. Правка поля снимает расхождение.`
         : "Распознавание завершено");
       await loadJournals();
       await loadGrid();
@@ -1005,7 +714,6 @@
     $("#btn-demo").addEventListener("click", doDemo);
     $("#btn-refresh").addEventListener("click", () => loadJournals());
     $("#btn-recalc").addEventListener("click", doRecalc);
-    $("#btn-add-column").addEventListener("click", addColumn);
     $("#btn-recognize").addEventListener("click", doRecognize);
     $("#upload-form").addEventListener("submit", onUpload);
     $("#zoom-in").addEventListener("click", () => setZoom(state.zoom + 0.2));

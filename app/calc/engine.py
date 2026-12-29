@@ -23,7 +23,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Iterable, Mapping
 
@@ -66,6 +66,7 @@ class StudentResult:
     cnt5: int
     n_credit: int = 0
     avg_credit: Decimal | None = None
+    regular_nb: int = 0
     regular_counts: dict[int, int] = field(default_factory=dict)
     final_counts: dict[int, int] = field(default_factory=dict)
     credit_counts: dict[int, int] = field(default_factory=dict)
@@ -192,6 +193,38 @@ def compute_student(
         invalid_final=tuple(invalid_final),
         invalid_credit=tuple(invalid_credit),
     )
+
+
+def _expand_counts(counts: Mapping[int, int] | None, *, label: str) -> list[int]:
+    """Развернуть счётчик ``{оценка: количество}`` в список оценок."""
+    grades: list[int] = []
+    for value, n in (counts or {}).items():
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            raise ValueError(f"Некорректное количество оценок {label}[{value}]: {n!r}")
+        grades.extend([int(value)] * n)
+    return grades
+
+
+def compute_from_counts(
+    regular_counts: Mapping[int, int] | None = None,
+    final_counts: Mapping[int, int] | None = None,
+    *,
+    regular_nb: int = 0,
+    credit_grades: Iterable[int] = (),
+) -> StudentResult:
+    """Рассчитать итоги по количеству оценок (источник истины — счётчики).
+
+    ``regular_counts`` — ``{оценка: количество}`` для обычных (2–5);
+    ``final_counts`` — то же для итоговых (2–5);
+    ``regular_nb`` — количество «нб» (пропусков) среди обычных — в средние не входит;
+    ``credit_grades`` — оценки зачётов, как в :func:`compute_student`.
+    """
+    if isinstance(regular_nb, bool) or not isinstance(regular_nb, int) or regular_nb < 0:
+        raise ValueError(f"Некорректное количество «нб»: {regular_nb!r}")
+    regular = _expand_counts(regular_counts, label="regular")
+    final = _expand_counts(final_counts, label="final")
+    result = compute_student(regular, final, credit_grades=credit_grades)
+    return replace(result, regular_nb=regular_nb)
 
 
 def compute_from_items(

@@ -1,16 +1,18 @@
-"""Сравнение отчёта распознавания с ручным эталоном (шаг 7 плана).
+"""Сравнение отчёта распознавания с ручным эталоном (по счётчикам оценок).
 
 Метрики:
-* ``grade_accuracy`` — доля верных оценок: сравниваются мультимножества всех
-  целых оценок строки (обычные + итоговые);
+* ``grade_accuracy`` — доля совпавших количеств оценок: по каждому студенту
+  сравниваются все поля-счётчики (обычные 2–5, «нб», итоговые 2–5);
 * ``final_accuracy`` — доля верных итогов: совпадение ``final_score`` (до 1 знака);
-* ``avg_final_accuracy`` — совпадение средней по итоговым (до 2 знаков).
+* ``avg_final_accuracy`` — совпадение средней по итоговым (до 2 знаков);
+* ``avg_regular_accuracy`` — совпадение средней по обычным (до 2 знаков).
 """
 from __future__ import annotations
 
 import re
-from collections import Counter
 from typing import Any
+
+COUNT_FIELDS = ("reg2", "reg3", "reg4", "reg5", "reg_nb", "fin2", "fin3", "fin4", "fin5")
 
 
 def _norm_name(name: str | None) -> str:
@@ -37,12 +39,8 @@ def _match_students(ref_rows: list[dict], cand_rows: list[dict]) -> list[tuple[d
     return pairs
 
 
-def _multiset_accuracy(ref: list[int], cand: list[int]) -> tuple[int, int]:
-    """Вернуть (совпало, всего) для мультимножеств оценок."""
-    cr, cc = Counter(ref), Counter(cand)
-    matched = sum((cr & cc).values())
-    total = max(sum(cr.values()), sum(cc.values()))
-    return matched, total
+def _counts(row: dict[str, Any]) -> dict[str, int]:
+    return {k: int(row.get(k, 0) or 0) for k in COUNT_FIELDS}
 
 
 def compare_reports(reference: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
@@ -53,18 +51,13 @@ def compare_reports(reference: dict[str, Any], candidate: dict[str, Any]) -> dic
     grade_matched = grade_total = 0
     final_matched = final_total = 0
     avg_final_matched = 0
+    avg_regular_matched = 0
     details: list[dict[str, Any]] = []
 
     for rr, cc in pairs:
-        ref_grades = (
-            list(rr.get("regular_grades", [])) + list(rr.get("final_grades", []))
-            + list(rr.get("credit_grades", []))
-        )
-        cand_grades = (
-            list(cc.get("regular_grades", [])) + list(cc.get("final_grades", []))
-            + list(cc.get("credit_grades", []))
-        )
-        m, t = _multiset_accuracy(ref_grades, cand_grades)
+        ref_counts, cand_counts = _counts(rr), _counts(cc)
+        m = sum(1 for k in COUNT_FIELDS if ref_counts[k] == cand_counts[k])
+        t = len(COUNT_FIELDS)
         grade_matched += m
         grade_total += t
 
@@ -72,9 +65,12 @@ def compare_reports(reference: dict[str, Any], candidate: dict[str, Any]) -> dic
         final_ok = rr.get("final_score") == cc.get("final_score")
         if final_ok:
             final_matched += 1
-        avg_ok = rr.get("avg_final") == cc.get("avg_final")
-        if avg_ok:
+        avg_final_ok = rr.get("avg_final") == cc.get("avg_final")
+        if avg_final_ok:
             avg_final_matched += 1
+        avg_regular_ok = rr.get("avg_regular") == cc.get("avg_regular")
+        if avg_regular_ok:
+            avg_regular_matched += 1
 
         details.append({
             "number": rr.get("number"),
@@ -82,11 +78,12 @@ def compare_reports(reference: dict[str, Any], candidate: dict[str, Any]) -> dic
             "ref_final": rr.get("final_score"),
             "cand_final": cc.get("final_score"),
             "final_ok": final_ok,
-            "ref_grades": ref_grades,
-            "cand_grades": cand_grades,
-            "grades_matched": m,
-            "grades_total": t,
-            "avg_final_ok": avg_ok,
+            "ref_counts": ref_counts,
+            "cand_counts": cand_counts,
+            "counts_matched": m,
+            "counts_total": t,
+            "avg_final_ok": avg_final_ok,
+            "avg_regular_ok": avg_regular_ok,
         })
 
     return {
@@ -101,5 +98,7 @@ def compare_reports(reference: dict[str, Any], candidate: dict[str, Any]) -> dic
         "final_accuracy": round(final_matched / final_total, 4) if final_total else None,
         "avg_final_matched": avg_final_matched,
         "avg_final_accuracy": round(avg_final_matched / final_total, 4) if final_total else None,
+        "avg_regular_matched": avg_regular_matched,
+        "avg_regular_accuracy": round(avg_regular_matched / final_total, 4) if final_total else None,
         "details": details,
     }

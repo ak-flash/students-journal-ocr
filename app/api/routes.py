@@ -11,21 +11,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.schemas import (
-    CellPatch,
-    CellResponse,
-    ColumnCreate,
-    ColumnPatch,
-    ColumnResponse,
     CompareRequest,
+    CountsPatch,
     JournalCreated,
     RecalcResponse,
 )
 from app.config import BASE_DIR, Settings, get_settings
-from app.db import Grade, Journal, JournalCell, JournalColumn, Student, get_db
+from app.db import Journal, Student, get_db
 from app.environment import collect_environment_status
 from app.ocr.probe import probe_providers
 from app.export import compare_reports, report_to_csv, report_to_json, report_to_xlsx
-from app.export.report import REPORT_HEADERS, REPORT_KEYS
 from app.pipeline import (
     clear_progress,
     get_recognition_progress,
@@ -34,17 +29,15 @@ from app.pipeline import (
     reset_progress,
 )
 from app.services import (
-    add_column,
-    apply_cell_edit,
+    _result_to_dict,
     build_grid,
     build_report,
     delete_journal,
     get_or_create_group,
     load_reference,
     recalc_journal,
-    remove_column,
     remove_student_from_journal,
-    set_column_kind,
+    set_student_counts,
     student_result,
 )
 
@@ -266,9 +259,8 @@ def get_report(
             content=report_to_csv(report), media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{stem}.csv"'},
         )
-    grid = build_grid(db, journal_id)
     return Response(
-        content=report_to_xlsx(report, grid),
+        content=report_to_xlsx(report),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{stem}.xlsx"'},
     )
@@ -306,115 +298,26 @@ def export_csv_flat(journal_id: int, db: Session = Depends(get_db)) -> Response:
 
 
 # --------------------------------------------------------------------------- #
-# Ячейки и студенты
+# Счётчики и студенты
 # --------------------------------------------------------------------------- #
 
-@router.patch("/cells/{cell_id}", response_model=CellResponse)
-def patch_cell(cell_id: int, body: CellPatch, db: Session = Depends(get_db)) -> CellResponse:
-    if body.action is None and body.raw_text is None and body.values is None:
-        raise HTTPException(status_code=400, detail="Нужно передать raw_text или values")
-    if body.action == "confirm" and body.raw_text is None and body.values is None:
-        raise HTTPException(status_code=400, detail="Для подтверждения передайте raw_text или values")
-    cell = db.get(JournalCell, cell_id)
-    if cell is None:
-        raise HTTPException(status_code=404, detail="Ячейка не найдена")
-    try:
-        cell = apply_cell_edit(
-            db, cell_id, raw_text=body.raw_text, values=body.values,
-            reviewed_by=body.reviewed_by, dismiss=body.action == "dismiss",
-        )
-    except ValueError as exc:
-        db.rollback()
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    db.commit()
-    values = sorted(int(v) for v in db.scalars(select(Grade.value).where(Grade.cell_id == cell.id)))
-    return CellResponse(
-        id=cell.id, raw_text=cell.raw_text or "", values=values, needs_review=bool(cell.needs_review),
-        confidence=cell.confidence, journal_id=cell.journal_id, student_id=cell.student_id,
-    )
-
-
-@router.patch("/columns/{column_id}", response_model=ColumnResponse)
-def patch_column(column_id: int, body: ColumnPatch, db: Session = Depends(get_db)) -> ColumnResponse:
-    """Сменить тип колонки (занятие / итоговая / зачёт) и пересчитать журнал."""
-    if body.kind is None and body.is_final is None:
-        raise HTTPException(status_code=400, detail="Нужно передать kind или is_final")
-    col = db.get(JournalColumn, column_id)
-    if col is None:
-        raise HTTPException(status_code=404, detail="Колонка не найдена")
-    kind = body.kind if body.kind is not None else ("final" if body.is_final else "lesson")
-    try:
-        col, ignored_ones = set_column_kind(db, column_id, kind)
-    except ValueError as exc:
-        db.rollback()
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    db.commit()
-    return ColumnResponse(
-        id=col.id, journal_id=col.journal_id, col_idx=col.col_idx,
-        is_final=bool(col.is_final), kind=col.kind, lesson_no=col.lesson_no,
-        ignored_ones=ignored_ones,
-    )
-
-
-@router.post("/journals/{journal_id}/columns", response_model=ColumnResponse, status_code=201)
-def create_journal_column(
+@router.patch("/journals/{journal_id}/students/{student_id}/counts")
+def patch_student_counts(
     journal_id: int,
-    body: ColumnCreate | None = None,
+    student_id: int,
+    body: CountsPatch,
     db: Session = Depends(get_db),
-) -> ColumnResponse:
-    """Добавить колонку в конец журнала (по умолчанию — занятие)."""
-    body = body or ColumnCreate()
+) -> dict[str, Any]:
+    """Сохранить количества оценок студента и пересчитать средние/итог."""
     try:
-        col = add_column(db, journal_id, kind=body.kind, header_raw=body.header_raw)
+        row = set_student_counts(db, journal_id, student_id, body.model_dump())
     except ValueError as exc:
         db.rollback()
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     db.commit()
-    return ColumnResponse(
-        id=col.id, journal_id=col.journal_id, col_idx=col.col_idx,
-        is_final=bool(col.is_final), kind=col.kind, lesson_no=col.lesson_no,
-        ignored_ones=0,
-    )
-
-
-@router.delete("/columns/{column_id}")
-def delete_column(column_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Удалить колонку журнала вместе с её ячейками и оценками, пересчитать итоги."""
-    try:
-        res = remove_column(db, column_id)
-    except ValueError as exc:
-        db.rollback()
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    db.commit()
-    return res
-
-
-@router.get("/cells/{cell_id}/crop")
-def get_cell_crop(cell_id: int, db: Session = Depends(get_db)) -> Response:
-    """Кроп ячейки из фото (если есть bbox) — для сверки в UI."""
-    cell = db.get(JournalCell, cell_id)
-    if cell is None:
-        raise HTTPException(status_code=404, detail="Ячейка не найдена")
-    if cell.bbox_x is None or cell.bbox_w is None:
-        raise HTTPException(status_code=404, detail="Для ячейки нет координат")
-    journal = db.get(Journal, cell.journal_id)
-    p = _resolve_photo(journal.photo_path if journal else None)
-    if p is None:
-        raise HTTPException(status_code=404, detail="Фото не найдено")
-    import cv2
-
-    img = cv2.imread(str(p))
-    if img is None:
-        raise HTTPException(status_code=404, detail="Не удалось открыть фото")
-    h, w = img.shape[:2]
-    x0, y0 = max(0, cell.bbox_x), max(0, cell.bbox_y or 0)
-    x1, y1 = min(w, x0 + (cell.bbox_w or 0)), min(h, y0 + (cell.bbox_h or 0))
-    if x1 <= x0 or y1 <= y0:
-        raise HTTPException(status_code=404, detail="Пустой bbox")
-    ok, buf = cv2.imencode(".png", img[y0:y1, x0:x1])
-    if not ok:
-        raise HTTPException(status_code=500, detail="Ошибка кодирования")
-    return Response(content=buf.tobytes(), media_type="image/png")
+    res = _result_to_dict(row)
+    assert res is not None
+    return {"journal_id": journal_id, "student_id": student_id, **res}
 
 
 @router.delete("/journals/{journal_id}/students/{student_id}")

@@ -37,20 +37,28 @@ def test_demo_journal_full_flow(client):
 
     grid = client.get(f"/api/journals/{jid}/grid").json()
     assert len(grid["students"]) == 12
-    assert len(grid["columns"]) == 12
-    assert grid["students"][0]["full_name"] == "Багомедов Виталий Витальевич"
-    assert grid["students"][0]["result"]["final_score"] == 2.7
+    assert "columns" not in grid and "cells" not in grid
+    assert grid["discrepancy_count"] == 0
+    st = grid["students"][0]
+    assert st["full_name"] == "Багомедов Виталий Витальевич"
+    assert st["result"]["final_score"] == 2.7
     assert grid["journal"]["status"] == "recognized"
-    # «нб» у студентов: 5 пропусков у первого, пересдачи с «нб (пересдачи ...)» не считаются
-    assert grid["students"][0]["absence_count"] == 5
-    assert grid["students"][0]["absence_cols"] == [4, 5, 8, 9, 12]
-    assert grid["students"][4]["absence_count"] == 1
-    assert grid["students"][0]["cells"][3]["is_absence"] is True
-    assert grid["students"][0]["cells"][2]["is_absence"] is False
+    # только счётчики: обычные 2–5 и «нб», отдельно — итоговые
+    assert st["counts"] == {
+        "reg2": 3, "reg3": 3, "reg4": 1, "reg5": 0, "reg_nb": 3,
+        "fin2": 0, "fin3": 0, "fin4": 0, "fin5": 0,
+    }
+    assert st["second"] is None
+    # у №10 один «нб»
+    assert grid["students"][9]["counts"]["reg_nb"] == 1
 
     report = client.get(f"/api/journals/{jid}/report?format=json").json()
     assert len(report["rows"]) == 12
+    assert "columns" not in report
     assert report["rows"][2]["final_score"] == 2.9
+    row1 = report["rows"][0]
+    assert row1["counts"]["reg2"] == 3 and row1["counts"]["reg_nb"] == 3
+    assert row1["avg_regular"] == 2.71
 
     csv_resp = client.get(f"/api/journals/{jid}/report?format=csv")
     assert csv_resp.status_code == 200
@@ -72,157 +80,55 @@ def test_demo_journal_full_flow(client):
     assert student_res["final_score"] == 2.7 and student_res["journal_id"] == jid
 
 
-def test_patch_cell_recalculates(client):
+def test_patch_student_counts(client):
     jid = _demo(client)
     grid = client.get(f"/api/journals/{jid}/grid").json()
     st = grid["students"][0]
-    cell = st["cells"][0]
-    assert cell["raw_text"] == "2"
+    sid = st["id"]
+    assert st["result"]["final_score"] == 2.7
 
-    r = client.patch(f"/api/cells/{cell['id']}", json={"raw_text": "5"})
+    new_counts = {
+        "reg4": 3, "reg5": 1, "fin4": 1, "fin5": 1,
+    }
+    r = client.patch(f"/api/journals/{jid}/students/{sid}/counts", json=new_counts)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["values"] == [5] and body["needs_review"] is False
+    assert body["journal_id"] == jid and body["student_id"] == sid
+    assert body["counts"] == {
+        "reg2": 0, "reg3": 0, "reg4": 3, "reg5": 1, "reg_nb": 0,
+        "fin2": 0, "fin3": 0, "fin4": 1, "fin5": 1,
+    }
+    assert body["avg_regular"] == 4.25
+    assert body["avg_final"] == 4.5
+    assert body["final_score"] == 4.4  # (4.25 + 4.5) / 2 = 4.375 -> 4.4
+    assert body["status"] == "ok"
+    assert body["second"] is None
 
     grid2 = client.get(f"/api/journals/{jid}/grid").json()
     st2 = grid2["students"][0]
-    # было 19/7=2.71 -> стало 22/7=3.14
-    assert st2["result"]["avg_regular"] == 3.14
-    assert st2["result"]["final_score"] == 3.1
+    assert st2["counts"]["reg4"] == 3 and st2["counts"]["fin5"] == 1
+    assert st2["result"]["final_score"] == 4.4
+    assert grid2["discrepancy_count"] == 0
 
-    # несколько оценок в одной ячейке
-    r = client.patch(f"/api/cells/{cell['id']}", json={"raw_text": "4+ 4"})
-    assert r.json()["values"] == [4, 4]
+    # ошибки валидации -> 422 (схема CountsPatch проверяет ge=0 и int)
+    assert client.patch(f"/api/journals/{jid}/students/{sid}/counts", json={"reg2": -1}).status_code == 422
+    assert client.patch(f"/api/journals/{jid}/students/{sid}/counts", json={"reg2": 1.5}).status_code == 422
+    assert client.patch(f"/api/journals/{jid}/students/{sid}/counts", json={"reg2": "abc"}).status_code == 422
+    # несуществующий студент/журнал -> 400 (ValueError сервиса)
+    assert client.patch(f"/api/journals/{jid}/students/999999/counts", json={"reg2": 1}).status_code == 400
+    assert client.patch("/api/journals/999999/students/1/counts", json={"reg2": 1}).status_code == 400
 
-    # «нб» очищает оценки
-    r = client.patch(f"/api/cells/{cell['id']}", json={"raw_text": "нб"})
-    assert r.json()["values"] == []
-
-
-def test_patch_cell_errors(client):
-    jid = _demo(client)
-    grid = client.get(f"/api/journals/{jid}/grid").json()
-    cell = grid["students"][0]["cells"][7]  # итоговая колонка
-    assert cell["is_final"] is True
-
-    assert client.patch("/api/cells/999999", json={"raw_text": "4"}).status_code == 404
-    assert client.patch(f"/api/cells/{cell['id']}", json={}).status_code == 400
-    # для итоговой колонки оценка 1 недопустима
-    r = client.patch(f"/api/cells/{cell['id']}", json={"values": [1]})
-    assert r.status_code == 400
-    # после ошибки оценки не изменились
-    grid2 = client.get(f"/api/journals/{jid}/grid").json()
-    assert grid2["students"][0]["cells"][7]["values"] == cell["values"]
-
-
-def test_patch_column_final_toggles_and_recalculates(client):
-    jid = _demo(client)
-    grid = client.get(f"/api/journals/{jid}/grid").json()
-    col0 = grid["columns"][0]
-    assert col0["is_final"] is False
-    assert grid["students"][0]["result"]["final_score"] == 2.7
-
-    # занятие 1 (оценка 2 у первого студента) отмечаем итоговым
-    r = client.patch(f"/api/columns/{col0['id']}", json={"is_final": True})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["is_final"] is True and body["kind"] == "final" and body["ignored_ones"] == 0
-
-    grid2 = client.get(f"/api/journals/{jid}/grid").json()
-    assert grid2["columns"][0]["is_final"] is True
-    assert all(st["cells"][0]["is_final"] is True for st in grid2["students"])
-    st = grid2["students"][0]
-    # обычные: [2,4,3,3,3,2] = 17/6 = 2.83; итоговые: [2] = 2.0; итог (2.83+2.0)/2 = 2.415 -> 2.4
-    assert st["result"]["avg_regular"] == 2.83
-    assert st["result"]["avg_final"] == 2.0
-    assert st["result"]["final_score"] == 2.4
-
-    report = client.get(f"/api/journals/{jid}/report?format=json").json()
-    row = next(x for x in report["rows"] if x["number"] == 1)
-    assert row["final_grades"] == [2]
-    assert row["regular_grades"] == [2, 2, 3, 3, 3, 4]
-
-    # снимаем отметку — расчёт возвращается к исходному
-    r = client.patch(f"/api/columns/{col0['id']}", json={"is_final": False})
-    assert r.status_code == 200, r.text
-    assert r.json()["is_final"] is False and r.json()["kind"] == "lesson"
-    grid3 = client.get(f"/api/journals/{jid}/grid").json()
-    assert grid3["students"][0]["result"]["final_score"] == 2.7
-    assert all(st["cells"][0]["is_final"] is False for st in grid3["students"])
-    assert client.patch("/api/columns/999999", json={"is_final": True}).status_code == 404
-
-
-def test_patch_column_final_reports_ignored_ones(client):
-    r = client.post("/api/journals/from-reference", json={
-        "group": "Тест-1",
-        "title": "Единицы",
-        "columns": [{"header_raw": "Занятие 1"}, {"header_raw": "Занятие 2"}],
-        "students": [{"number": 1, "full_name_raw": "1. Иванов Иван", "cells": ["1", "5"]}],
-    })
-    assert r.status_code == 201, r.text
-    jid = r.json()["id"]
-    grid = client.get(f"/api/journals/{jid}/grid").json()
-    col0 = grid["columns"][0]
-
-    res = client.patch(f"/api/columns/{col0['id']}", json={"is_final": True})
-    assert res.status_code == 200, res.text
-    assert res.json()["ignored_ones"] == 1
-    # оценка «1» в итоговой колонке не учитывается
-    st = client.get(f"/api/journals/{jid}/grid").json()["students"][0]
-    assert st["result"]["avg_final"] is None and st["result"]["avg_regular"] == 5.0
-
-
-def test_patch_column_kind_credit(client):
-    r = client.post("/api/journals/from-reference", json={
-        "group": "Тест-зачёт",
-        "title": "Зачёт",
-        "columns": [
-            {"header_raw": "Занятие 1"},
-            {"header_raw": "Итоговая 1"},
-            {"header_raw": "Зачёт", "kind": "credit"},
-        ],
-        "students": [{"number": 1, "full_name_raw": "1. Иванов Иван", "cells": ["4", "5", "4"]}],
-    })
-    assert r.status_code == 201, r.text
-    jid = r.json()["id"]
-
-    grid = client.get(f"/api/journals/{jid}/grid").json()
-    assert [c["kind"] for c in grid["columns"]] == ["lesson", "final", "credit"]
-    st = grid["students"][0]
-    assert st["cells"][2]["kind"] == "credit" and st["cells"][2]["is_final"] is False
-    assert st["result"]["avg_regular"] == 4.0 and st["result"]["avg_final"] == 5.0
-    assert st["result"]["avg_credit"] == 4.0 and st["result"]["n_credit"] == 1
-    # база (4.0 + 5.0)/2 = 4.5; + средний зачёт 4.0 = 8.5
-    assert st["result"]["final_score"] == 8.5
-    assert st["result"]["status"] == "ok"
-
-    report = client.get(f"/api/journals/{jid}/report?format=json").json()
-    row = report["rows"][0]
-    assert row["credit_grades"] == [4] and row["regular_grades"] == [4] and row["final_grades"] == [5]
-    assert row["avg_credit"] == 4.0 and row["final_score"] == 8.5
-
-    # занятие 1 переводим в зачёт: обычных не остаётся, зачёты [4, 4] -> 4.0
-    col0 = grid["columns"][0]
-    res = client.patch(f"/api/columns/{col0['id']}", json={"kind": "credit"})
-    assert res.status_code == 200, res.text
-    assert res.json()["kind"] == "credit" and res.json()["is_final"] is False
-    st2 = client.get(f"/api/journals/{jid}/grid").json()["students"][0]
-    assert st2["result"]["avg_regular"] is None
-    assert st2["result"]["avg_final"] == 5.0
-    assert st2["result"]["avg_credit"] == 4.0 and st2["result"]["n_credit"] == 2
-    # база = avg_final 5.0; + 4.0 = 9.0
-    assert st2["result"]["final_score"] == 9.0
-    assert st2["result"]["status"] == "no_regular"
-
-    # обратно в обычное занятие
-    res = client.patch(f"/api/columns/{col0['id']}", json={"kind": "lesson"})
-    assert res.status_code == 200 and res.json()["kind"] == "lesson"
+    # после ошибок счётчики не изменились
     st3 = client.get(f"/api/journals/{jid}/grid").json()["students"][0]
-    assert st3["result"]["final_score"] == 8.5 and st3["result"]["avg_credit"] == 4.0
+    assert st3["counts"] == st2["counts"]
 
-    # ошибки
-    assert client.patch(f"/api/columns/{col0['id']}", json={}).status_code == 400
-    assert client.patch(f"/api/columns/{col0['id']}", json={"kind": "exam"}).status_code == 422
+
+def test_legacy_cell_column_endpoints_removed(client):
+    jid = _demo(client)
+    assert client.patch("/api/cells/1", json={"raw_text": "5"}).status_code == 404
+    assert client.delete("/api/columns/1").status_code == 404
+    assert client.post(f"/api/journals/{jid}/columns", json={"kind": "lesson"}).status_code == 404
+    assert client.get("/api/cells/1/crop").status_code == 404
 
 
 def test_delete_student_from_journal(client):
@@ -235,7 +141,8 @@ def test_delete_student_from_journal(client):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["student_id"] == victim["id"]
-    assert body["cells"] == 12 and body["grades"] > 0
+    assert body["results"] == 1
+    assert body["cells"] == 0 and body["grades"] == 0
     assert body["student_deleted"] is True
     assert body["students"] == 11
 
@@ -250,72 +157,6 @@ def test_delete_student_from_journal(client):
     assert client.delete(f"/api/journals/{jid}/students/{victim['id']}").status_code == 404
     assert client.delete(f"/api/journals/{jid}/students/999999").status_code == 404
     assert client.delete(f"/api/journals/999999/students/{victim['id']}").status_code == 404
-
-
-def test_add_and_delete_column(client):
-    jid = _demo(client)
-    grid = client.get(f"/api/journals/{jid}/grid").json()
-    n_cols = len(grid["columns"])
-    n_students = len(grid["students"])
-    assert n_cols == 12 and n_students == 12
-
-    # добавить колонку занятия
-    r = client.post(f"/api/journals/{jid}/columns", json={"kind": "lesson"})
-    assert r.status_code == 201, r.text
-    col = r.json()
-    assert col["kind"] == "lesson" and col["is_final"] is False
-    assert col["col_idx"] == n_cols and col["journal_id"] == jid
-    assert col["lesson_no"] == 10
-
-    grid2 = client.get(f"/api/journals/{jid}/grid").json()
-    assert len(grid2["columns"]) == n_cols + 1
-    assert grid2["columns"][-1]["id"] == col["id"]
-    assert grid2["columns"][-1]["header_raw"] == "Занятие 11"
-    assert grid2["columns"][-1]["lesson_no"] == 10
-    assert all(len(s["cells"]) == n_cols + 1 for s in grid2["students"])
-    new_cells = [s["cells"][-1] for s in grid2["students"]]
-    assert all(c["column_id"] == col["id"] and c["values"] == [] for c in new_cells)
-
-    # выставить оценку в новую колонку и проверить пересчёт
-    st = grid2["students"][0]
-    before = st["result"]["final_score"]
-    cell_id = st["cells"][-1]["id"]
-    r = client.patch(f"/api/cells/{cell_id}", json={"values": [5], "reviewed_by": "ui"})
-    assert r.status_code == 200, r.text
-    st_after = client.get(f"/api/journals/{jid}/grid").json()["students"][0]
-    assert st_after["cells"][-1]["values"] == [5]
-    assert st_after["result"]["final_score"] != before
-
-    # удалить добавленную колонку
-    r = client.delete(f"/api/columns/{col['id']}")
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["column_id"] == col["id"] and body["journal_id"] == jid
-    assert body["cells"] == n_students and body["grades"] == 1
-    assert body["columns"] == n_cols
-
-    grid3 = client.get(f"/api/journals/{jid}/grid").json()
-    assert len(grid3["columns"]) == n_cols
-    assert [c["col_idx"] for c in grid3["columns"]] == list(range(n_cols))
-    assert all(len(s["cells"]) == n_cols for s in grid3["students"])
-    assert all(c["column_id"] != col["id"] for s in grid3["students"] for c in s["cells"])
-    assert grid3["students"][0]["result"]["final_score"] == before
-
-    # удалить колонку из середины: индексы и ячейки переиндексируются
-    mid = grid3["columns"][3]
-    r = client.delete(f"/api/columns/{mid['id']}")
-    assert r.status_code == 200, r.text
-    grid4 = client.get(f"/api/journals/{jid}/grid").json()
-    assert len(grid4["columns"]) == n_cols - 1
-    assert [c["col_idx"] for c in grid4["columns"]] == list(range(n_cols - 1))
-    assert all(c["col_idx"] == i for s in grid4["students"] for i, c in enumerate(s["cells"]))
-    assert all(c["column_id"] != mid["id"] for s in grid4["students"] for c in s["cells"])
-
-    # ошибки
-    assert client.delete(f"/api/columns/{mid['id']}").status_code == 404
-    assert client.delete("/api/columns/999999").status_code == 404
-    assert client.post("/api/journals/999999/columns", json={"kind": "lesson"}).status_code == 404
-    assert client.post(f"/api/journals/{jid}/columns", json={"kind": "exam"}).status_code == 422
 
 
 def test_recalc_endpoint(client):
@@ -368,7 +209,8 @@ def test_delete_demo_journal_removes_data_but_keeps_fixture_photo(client):
     res = client.delete(f"/api/journals/{jid}")
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["columns"] == 12 and body["cells"] > 0 and body["grades"] > 0
+    assert body["results"] == 12
+    assert body["columns"] == 0 and body["cells"] == 0 and body["grades"] == 0
     assert body["students_deleted"] == 12
     assert client.get(f"/api/journals/{jid}/grid").status_code == 404
     assert client.get(f"/api/students/{grid['students'][0]['id']}/result").status_code == 404
@@ -386,7 +228,7 @@ def test_upload_validation(client):
 
 
 def test_upload_photo_and_recognize_with_stub(client, monkeypatch, tmp_path):
-    """Полный путь: загрузка фото -> sidecar JSON -> stub OCR -> сетка -> отчёт."""
+    """Полный путь: загрузка фото -> sidecar JSON -> stub OCR -> счётчики -> отчёт."""
     r = client.post(
         "/api/journals",
         data={"group": "311 нед", "title": "Фото 311 нед"},
@@ -411,7 +253,7 @@ def test_upload_photo_and_recognize_with_stub(client, monkeypatch, tmp_path):
         "cells": [
             {"row_idx": 0, "col_idx": 0, "raw_text": "4+", "confidence": 0.9, "bbox": [100, 100, 60, 40]},
             {"row_idx": 0, "col_idx": 1, "raw_text": "5", "confidence": 0.95},
-            {"row_idx": 0, "col_idx": 2, "raw_text": "3", "confidence": 0.8},  # колонки нет — создастся
+            {"row_idx": 0, "col_idx": 2, "raw_text": "3", "confidence": 0.8},  # колонки нет — обычная
         ],
     }, ensure_ascii=False), encoding="utf-8")
 
@@ -419,22 +261,19 @@ def test_upload_photo_and_recognize_with_stub(client, monkeypatch, tmp_path):
     assert r.status_code == 200, r.text
     stats = r.json()["stats"]
     assert stats["students"] == 1 and stats["columns"] == 3
+    assert stats["cells"] == 3 and stats["grades"] == 3
 
     grid = client.get(f"/api/journals/{jid}/grid").json()
     assert grid["journal"]["status"] == "recognized"
     st = grid["students"][0]
-    assert st["cells"][0]["raw_text"] == "4+"
-    assert st["cells"][0]["values"] == [4]
-    assert st["cells"][1]["is_final"] is True and st["cells"][1]["values"] == [5]
+    assert st["counts"] == {
+        "reg2": 0, "reg3": 1, "reg4": 1, "reg5": 0, "reg_nb": 0,
+        "fin2": 0, "fin3": 0, "fin4": 0, "fin5": 1,
+    }
     assert st["result"]["avg_regular"] == 3.5  # (4 + 3) / 2
     assert st["result"]["avg_final"] == 5.0
     assert st["result"]["final_score"] == 4.3  # (3.5 + 5.0) / 2 = 4.25 -> 4.3
-
-    # кроп ячейки по bbox
-    crop = client.get(f"/api/cells/{st['cells'][0]['id']}/crop")
-    assert crop.status_code == 200
-    assert crop.headers["content-type"] == "image/png"
-    assert crop.content[:8] == b"\x89PNG\r\n\x1a\n"
+    assert st["second"] is None and grid["discrepancy_count"] == 0
 
 
 def test_recognize_without_ocr_data_gives_warning(client):
@@ -453,7 +292,7 @@ def test_recognize_without_ocr_data_gives_warning(client):
 
 
 def test_recognize_with_fake_adapter_and_layout(client, monkeypatch):
-    """Адаптер, возвращающий структуру с bbox; проверяем, что layout/red-колонки учитываются."""
+    """Адаптер, возвращающий структуру с bbox; проверяем, что итоговая колонка определяется по шапке."""
     class FakeAdapter:
         name = "fake"
 
@@ -480,8 +319,8 @@ def test_recognize_with_fake_adapter_and_layout(client, monkeypatch):
     grid = client.get(f"/api/journals/{jid}/grid").json()
     st = grid["students"][0]
     assert st["number"] == 7
+    assert st["counts"]["reg5"] == 1 and st["counts"]["fin4"] == 1
     assert st["result"]["final_score"] == 4.5
-    assert [c["is_final"] for c in grid["columns"]] == [False, True]
 
 
 def test_recognition_progress_stages(client, monkeypatch):

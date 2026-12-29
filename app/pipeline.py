@@ -1,0 +1,191 @@
+"""Пайплайн распознавания: фото -> предобработка OpenCV -> OCR -> нормализация -> БД -> пересчёт."""
+from __future__ import annotations
+
+import inspect
+import logging
+import threading
+import time
+from typing import Any, Callable
+
+from app.config import Settings, get_settings
+from app.db import Journal, session_scope
+from app.imaging import analyze_image
+from app.ocr import get_ocr_adapter
+from app.services import load_ocr_result
+
+logger = logging.getLogger(__name__)
+
+# Этапы распознавания (для индикатора прогресса в UI).
+STAGE_LABELS: dict[str, str] = {
+    "queued": "В очереди",
+    "prepare": "Подготовка изображения",
+    "ocr": "Ожидание ответа модели",
+    "retry": "Повтор запроса к модели",
+    "ensemble": "Опрос моделей",
+    "merge": "Сверка ответов моделей",
+    "save": "Сохранение и пересчёт",
+    "done": "Готово",
+    "error": "Ошибка",
+}
+
+# Прогресс живёт в памяти процесса: журнал распознаётся в том же процессе,
+# что обслуживает HTTP-запросы (sync-запрос или BackgroundTasks).
+_PROGRESS: dict[int, dict[str, Any]] = {}
+_PROGRESS_LOCK = threading.Lock()
+
+ProgressCallback = Callable[[str, str], None]
+
+
+def reset_progress(journal_id: int) -> None:
+    now = time.time()
+    with _PROGRESS_LOCK:
+        _PROGRESS[journal_id] = {
+            "stage": "queued",
+            "label": STAGE_LABELS["queued"],
+            "detail": "",
+            "started_at": now,
+            "updated_at": now,
+            "active": True,
+            "error": None,
+        }
+
+
+def update_progress(journal_id: int, stage: str, detail: str = "") -> None:
+    with _PROGRESS_LOCK:
+        p = _PROGRESS.get(journal_id)
+        if p is None:
+            reset_progress(journal_id)
+            p = _PROGRESS[journal_id]
+        p["stage"] = stage
+        p["label"] = STAGE_LABELS.get(stage, stage)
+        p["detail"] = detail
+        p["updated_at"] = time.time()
+
+
+def finish_progress(journal_id: int, *, error: str | None = None) -> None:
+    with _PROGRESS_LOCK:
+        p = _PROGRESS.get(journal_id)
+        if p is None:
+            return
+        now = time.time()
+        p["stage"] = "error" if error else "done"
+        p["label"] = STAGE_LABELS[p["stage"]]
+        p["detail"] = (error or "")[:300]
+        p["active"] = False
+        p["error"] = error
+        p["updated_at"] = now
+
+
+def clear_progress(journal_id: int) -> None:
+    """Забыть прогресс журнала (например, при пересоздании записи с тем же id)."""
+    with _PROGRESS_LOCK:
+        _PROGRESS.pop(journal_id, None)
+
+
+def get_recognition_progress(journal_id: int) -> dict[str, Any] | None:
+    with _PROGRESS_LOCK:
+        p = _PROGRESS.get(journal_id)
+        if p is None:
+            return None
+        out = dict(p)
+    out["elapsed_seconds"] = round(max(0.0, time.time() - out["started_at"]), 1)
+    return out
+
+
+def _call_recognize(
+    adapter: Any, image_path: str, layout: Any, progress: ProgressCallback | None
+) -> Any:
+    """Вызвать ``adapter.recognize``; передать progress, если адаптер его принимает."""
+    fn = adapter.recognize
+    try:
+        params = inspect.signature(fn).parameters
+        accepts = "progress" in params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        accepts = False
+    if accepts and progress is not None:
+        return fn(image_path, layout=layout, progress=progress)
+    return fn(image_path, layout=layout)
+
+
+def recognize_journal(
+    journal_id: int,
+    *,
+    adapter: Any | None = None,
+    settings: Settings | None = None,
+    use_imaging: bool = True,
+    raise_on_error: bool = False,
+) -> dict[str, Any]:
+    """Распознать журнал: обновляет ``journals.status`` (processing -> recognized/failed).
+
+    Возвращает статистику загрузки (колонки/студенты/ячейки/оценки/предупреждения)
+    либо ``{"error": ...}`` при ошибке (если ``raise_on_error=False``).
+    """
+    settings = settings or get_settings()
+    reset_progress(journal_id)
+    db = session_scope()
+    try:
+        journal = db.get(Journal, journal_id)
+        if journal is None:
+            raise ValueError(f"Журнал {journal_id} не найден")
+
+        journal.status = "processing"
+        db.commit()
+
+        prep = layout = None
+        if use_imaging and journal.photo_path:
+            update_progress(journal_id, "prepare", "анализ фото и разметка страницы")
+            try:
+                prep, layout = analyze_image(journal.photo_path)
+            except Exception as exc:  # изображение битое/недоступное — работаем без сетки
+                logger.warning("Не удалось обработать изображение %s: %s", journal.photo_path, exc)
+                prep = layout = None
+
+        adapter = adapter or get_ocr_adapter(settings=settings)
+        adapter_label = getattr(adapter, "label", None) or getattr(adapter, "name", None) or "OCR"
+        update_progress(journal_id, "ocr", f"модель: {adapter_label}")
+
+        def _progress(stage: str, detail: str = "") -> None:
+            update_progress(journal_id, stage, detail)
+
+        ocr = (
+            _call_recognize(adapter, journal.photo_path, layout, _progress)
+            if journal.photo_path
+            else None
+        )
+        if ocr is None:
+            from app.ocr.base import OcrResult
+
+            ocr = OcrResult(engine=getattr(adapter, "name", "none"))
+
+        update_progress(journal_id, "save", "запись ячеек и пересчёт итогов")
+        stats = load_ocr_result(db, journal, ocr, layout=layout, settings=settings)
+        journal.status = "recognized"
+        db.commit()
+        stats["status"] = "recognized"
+        finish_progress(journal_id)
+        return stats
+    except Exception as exc:
+        logger.exception("Ошибка распознавания журнала %s", journal_id)
+        db.rollback()
+        try:
+            journal = db.get(Journal, journal_id)
+            if journal is not None:
+                journal.status = "failed"
+                db.commit()
+        except Exception:  # pragma: no cover
+            db.rollback()
+        finish_progress(journal_id, error=str(exc))
+        if raise_on_error:
+            raise
+        return {"error": str(exc), "status": "failed"}
+    finally:
+        db.close()
+
+
+def recognize_journal_task(journal_id: int) -> None:
+    """Обёртка для FastAPI BackgroundTasks: своя сессия, ошибки только логируются."""
+    result = recognize_journal(journal_id, raise_on_error=False)
+    if result.get("error"):
+        logger.error("Журнал %s: распознавание не удалось: %s", journal_id, result["error"])

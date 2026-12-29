@@ -1,0 +1,36 @@
+"""Чистая логика расчётов (без БД/OCR/файлов)."""
+from app.calc.engine import (
+    CREDIT_MAX,
+    CREDIT_MIN,
+    FINAL_MAX,
+    FINAL_MIN,
+    REGULAR_MAX,
+    REGULAR_MIN,
+    STATUS_CREDIT_ONLY,
+    STATUS_NO_DATA,
+    STATUS_NO_FINAL,
+    STATUS_NO_REGULAR,
+    STATUS_OK,
+    StudentResult,
+    compute_from_items,
+    compute_journal,
+    compute_student,
+)
+
+__all__ = [
+    "CREDIT_MAX",
+    "CREDIT_MIN",
+    "FINAL_MAX",
+    "FINAL_MIN",
+    "REGULAR_MAX",
+    "REGULAR_MIN",
+    "STATUS_CREDIT_ONLY",
+    "STATUS_NO_DATA",
+    "STATUS_NO_FINAL",
+    "STATUS_NO_REGULAR",
+    "STATUS_OK",
+    "StudentResult",
+    "compute_from_items",
+    "compute_journal",
+    "compute_student",
+]

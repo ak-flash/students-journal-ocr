@@ -1,0 +1,105 @@
+"""Сравнение отчёта распознавания с ручным эталоном (шаг 7 плана).
+
+Метрики:
+* ``grade_accuracy`` — доля верных оценок: сравниваются мультимножества всех
+  целых оценок строки (обычные + итоговые);
+* ``final_accuracy`` — доля верных итогов: совпадение ``final_score`` (до 1 знака);
+* ``avg_final_accuracy`` — совпадение средней по итоговым (до 2 знаков).
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from typing import Any
+
+
+def _norm_name(name: str | None) -> str:
+    s = re.sub(r"^\s*\d+\s*[.)]?\s*", "", (name or "").strip().lower())
+    s = s.replace("ё", "е")
+    return re.sub(r"\s+", " ", s)
+
+
+def _match_students(ref_rows: list[dict], cand_rows: list[dict]) -> list[tuple[dict, dict]]:
+    """Сопоставить студентов: по номеру, если он есть у обоих, иначе по ФИО."""
+    cand_by_num = {r["number"]: r for r in cand_rows if r.get("number") is not None}
+    cand_by_name = {_norm_name(r.get("full_name")): r for r in cand_rows}
+    used: set[int] = set()
+    pairs: list[tuple[dict, dict]] = []
+    for rr in ref_rows:
+        cand = None
+        if rr.get("number") is not None:
+            cand = cand_by_num.get(rr["number"])
+        if cand is None:
+            cand = cand_by_name.get(_norm_name(rr.get("full_name")))
+        if cand is not None and id(cand) not in used:
+            used.add(id(cand))
+            pairs.append((rr, cand))
+    return pairs
+
+
+def _multiset_accuracy(ref: list[int], cand: list[int]) -> tuple[int, int]:
+    """Вернуть (совпало, всего) для мультимножеств оценок."""
+    cr, cc = Counter(ref), Counter(cand)
+    matched = sum((cr & cc).values())
+    total = max(sum(cr.values()), sum(cc.values()))
+    return matched, total
+
+
+def compare_reports(reference: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
+    ref_rows = reference.get("rows", [])
+    cand_rows = candidate.get("rows", [])
+    pairs = _match_students(ref_rows, cand_rows)
+
+    grade_matched = grade_total = 0
+    final_matched = final_total = 0
+    avg_final_matched = 0
+    details: list[dict[str, Any]] = []
+
+    for rr, cc in pairs:
+        ref_grades = (
+            list(rr.get("regular_grades", [])) + list(rr.get("final_grades", []))
+            + list(rr.get("credit_grades", []))
+        )
+        cand_grades = (
+            list(cc.get("regular_grades", [])) + list(cc.get("final_grades", []))
+            + list(cc.get("credit_grades", []))
+        )
+        m, t = _multiset_accuracy(ref_grades, cand_grades)
+        grade_matched += m
+        grade_total += t
+
+        final_total += 1
+        final_ok = rr.get("final_score") == cc.get("final_score")
+        if final_ok:
+            final_matched += 1
+        avg_ok = rr.get("avg_final") == cc.get("avg_final")
+        if avg_ok:
+            avg_final_matched += 1
+
+        details.append({
+            "number": rr.get("number"),
+            "full_name": rr.get("full_name"),
+            "ref_final": rr.get("final_score"),
+            "cand_final": cc.get("final_score"),
+            "final_ok": final_ok,
+            "ref_grades": ref_grades,
+            "cand_grades": cand_grades,
+            "grades_matched": m,
+            "grades_total": t,
+            "avg_final_ok": avg_ok,
+        })
+
+    return {
+        "students_ref": len(ref_rows),
+        "students_cand": len(cand_rows),
+        "students_matched": len(pairs),
+        "grades_total": grade_total,
+        "grades_matched": grade_matched,
+        "grade_accuracy": round(grade_matched / grade_total, 4) if grade_total else None,
+        "final_total": final_total,
+        "final_matched": final_matched,
+        "final_accuracy": round(final_matched / final_total, 4) if final_total else None,
+        "avg_final_matched": avg_final_matched,
+        "avg_final_accuracy": round(avg_final_matched / final_total, 4) if final_total else None,
+        "details": details,
+    }

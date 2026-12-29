@@ -1,0 +1,12 @@
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.screenshots
+data
+photos
+.env
+*.sqlite3
+*.db
+*.md

@@ -26,12 +26,24 @@ REPORT_KEYS = [
 ]
 
 
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _escape_formula(value: str) -> str:
+    """Защита от formula injection в CSV/XLSX (ФИО и др. из OCR)."""
+    if value and value[0] in FORMULA_PREFIXES:
+        return "'" + value
+    return value
+
+
 def _cell_value(row: dict[str, Any], key: str) -> Any:
     v = row.get(key)
     if key == "status_label" and not v:
-        return row.get("status", "")
+        v = row.get("status", "")
     if isinstance(v, float):
         return round(v, 2)
+    if isinstance(v, str):
+        return _escape_formula(v)
     return "" if v is None else v
 
 
@@ -101,7 +113,7 @@ def report_to_xlsx(report: dict[str, Any]) -> bytes:
             ws2.cell(row=1, column=c, value=h)
         for r, row in enumerate(discrepant, start=2):
             ws2.cell(row=r, column=1, value=row.get("number"))
-            ws2.cell(row=r, column=2, value=row.get("full_name"))
+            ws2.cell(row=r, column=2, value=_escape_formula(str(row.get("full_name") or "")))
             second = row.get("second") or {}
             for i, key in enumerate(COUNT_FIELDS):
                 ws2.cell(row=r, column=3 + i, value=second.get(key, 0))

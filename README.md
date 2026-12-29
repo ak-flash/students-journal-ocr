@@ -2,7 +2,7 @@
 
 Сервис извлекает оценки студентов из фотографий рукописных журналов (кириллица), даёт
 проверить/поправить распознанное в веб-интерфейсе и считает итоговые баллы по правилам
-из [`PLAN.md`](PLAN.md).
+расчёта, описанным ниже.
 
 Шапка журнала (даты и темы занятий) **не распознаётся** — обрабатываются только строки
 студентов (№, ФИО) и ячейки с оценками. Итоговые колонки определяются по красному цвету
@@ -72,7 +72,6 @@ app/
   pipeline.py фоновое распознавание (imaging -> OCR -> БД -> пересчёт)
   templates/, static/  UI проверки
 fixtures/reference_311.json  ручной разбор фото группы «311 нед»
-photos/                      исходные фото
 scripts/                     deploy.sh / deploy.ps1 — развёртывание одной командой
 tests/                       pytest: calc, parsing, imaging, ocr, services, api
 ```
@@ -225,20 +224,30 @@ Docker Desktop (Windows/macOS) или Docker Engine + Compose v2 (Linux). Python
 применяются автоматически при старте контейнера.
 
 ```bash
-./scripts/deploy.sh              # Linux/macOS/Git Bash: app на SQLite (OCR из .env)
+./scripts/deploy.sh              # git pull + бэкап БД + сборка + запуск (app на SQLite)
+./scripts/deploy.sh --no-pull    # без обновления кода из git
 ./scripts/deploy.sh --no-build   # без пересборки образа
+./scripts/deploy.sh --no-backup  # без бэкапа SQLite перед деплоем
+./scripts/deploy.sh --branch main  # переключиться на ветку и обновить её
 ./scripts/deploy.sh --down       # остановить (данные в volume сохраняются)
 ```
 
 ```powershell
 .\scripts\deploy.ps1             # Windows PowerShell: то же самое
+.\scripts\deploy.ps1 -NoPull
+.\scripts\deploy.ps1 -NoBackup
+.\scripts\deploy.ps1 -Branch main
 .\scripts\deploy.ps1 -Down
 ```
 
 Что делает скрипт: проверяет Docker и Compose → создаёт `.env` из `.env.example` →
-`docker compose build` → `docker compose up -d` → ждёт `GET /api/health` = 200 → печатает
-адрес. Перед первым распознаванием заполните в `.env` `OPENAI_API_KEY` / `OPENAI_MODEL`
-(и при желании второй провайдер `OPENAI_2_*`).
+проверяет чистоту рабочей копии и делает `git pull --ff-only` (при незакоммиченных
+изменениях останавливается, чтобы их не потерять) → снимает согласованный бэкап
+SQLite-базы в `backups/deploy-*.sqlite3` (хранятся последние 5) → `docker compose build`
+→ `docker compose up -d --remove-orphans` (entrypoint применяет миграции Alembic) →
+ждёт `GET /api/health` = 200 → печатает адрес и версию. Перед первым распознаванием
+заполните в `.env` `OPENAI_API_KEY` / `OPENAI_MODEL` (и при желании второй провайдер
+`OPENAI_2_*`).
 
 ### Вручную
 
@@ -271,7 +280,7 @@ docker compose up -d --build                      # app на SQLite (OCR чер�
 | POST | `/api/journals/demo` | Демо-журнал из ручного эталона |
 | POST | `/api/journals/from-reference` | Создать журнал из JSON-эталона |
 | DELETE | `/api/journals/{id}` | Удалить журнал со всеми данными |
-| GET | `/api/journals/{id}` | Журнал со студентами и счётчиками |
+| GET | `/api/journals/{id}` | Метаданные журнала (включая `has_photo`) |
 | POST | `/api/journals/{id}/recognize?sync=` | Запуск распознавания (фон или синхронно) |
 | GET | `/api/journals/{id}/progress` | Прогресс распознавания |
 | GET | `/api/journals/{id}/grid` | Таблица счётчиков для проверки (без матрицы оценок) |
@@ -281,7 +290,6 @@ docker compose up -d --build                      # app на SQLite (OCR чер�
 | GET | `/api/journals/{id}/report?format=json\|xlsx\|csv` | Итоговый отчёт |
 | POST | `/api/journals/{id}/compare` | Сверка с эталоном (точность оценок/итогов) |
 | GET | `/api/journals/{id}/photo` | Исходное фото журнала |
-| GET | `/api/journals/{id}/export.csv` | CSV-выгрузка (UTF-8 BOM, `;`) |
 | GET | `/api/students/{id}/result` | Результат студента |
 
 ## Правила расчёта
@@ -304,8 +312,9 @@ docker compose up -d --build                      # app на SQLite (OCR чер�
 .venv/Scripts/python -m pytest -q
 ```
 
-231 тест: расчёты (в т.ч. по количествам), нормализация ячеек, предобработка/сетка на
-реальных фото из `photos/`, подготовка фото для VLM (`prepare_for_vlm`), OCR-парсер JSON
+Тесты: расчёты (в т.ч. по количествам), нормализация ячеек, предобработка/сетка
+(синтетические таблицы; тесты на реальных фото пропускаются, если локального каталога
+`photos/` нет), подготовка фото для VLM (`prepare_for_vlm`), OCR-парсер JSON
 и канонизация, OpenAI-совместимый клиент (mock transport, повторы при невалидном
 JSON/схеме), два провайдера (`OPENAI_*` + `OPENAI_2_*`: отдельные base URL/ключ/модель,
 наследование параметров, подписи с хостом при совпадении имён), ансамбль двух моделей

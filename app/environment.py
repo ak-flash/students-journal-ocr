@@ -6,17 +6,42 @@
 """
 from __future__ import annotations
 
+import logging
 import tempfile
+import threading
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import text
+from sqlalchemy.engine import Engine
 
 from app.config import Settings, get_settings
 from app.db.session import ensure_sqlite_dir, make_engine
-from app.ocr.providers import ProviderGroup, group_providers, openai_providers, provider_labels
+from app.ocr.providers import (
+    ProviderGroup,
+    group_providers,
+    openai_providers,
+    provider_config_warnings,
+    provider_labels,
+)
+
+logger = logging.getLogger(__name__)
+
+# Переиспользуемые engine для проверки БД в /api/status (опрос каждые 4 с).
+_STATUS_ENGINES: dict[str, Engine] = {}
+_STATUS_ENGINES_LOCK = threading.Lock()
+
+
+def _status_engine(url: str) -> Engine:
+    with _STATUS_ENGINES_LOCK:
+        engine = _STATUS_ENGINES.get(url)
+        if engine is None:
+            ensure_sqlite_dir(url)
+            engine = make_engine(url)
+            _STATUS_ENGINES[url] = engine
+        return engine
 
 CHECK_OK = "ok"
 CHECK_WARN = "warn"
@@ -40,13 +65,9 @@ def _check(check_id: str, title: str, status: str, detail: str, *, hint: str = "
 def _check_database(settings: Settings) -> dict[str, str]:
     url = settings.database_url
     try:
-        ensure_sqlite_dir(url)
-        engine = make_engine(url)
-        try:
-            with engine.connect() as conn:
-                conn.execute(text("SELECT 1"))
-        finally:
-            engine.dispose()
+        engine = _status_engine(url)
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
     except Exception as exc:  # noqa: BLE001 - любую ошибку показываем в статусе
         return _check(
             "database",
@@ -383,11 +404,22 @@ def collect_environment_status(
 ) -> dict[str, Any]:
     """Вернуть снимок готовности окружения для UI/мониторинга."""
     settings = settings or get_settings()
+    config_warnings = provider_config_warnings(settings)
+    for warning in config_warnings:
+        logger.warning("%s", warning)
     checks: list[dict[str, str]] = [
         _check_database(settings),
         _check_storage(settings),
         *_check_ocr(settings, transport=transport),
     ]
+    if config_warnings:
+        checks.append(_check(
+            "ocr_config",
+            "Настройки OCR",
+            CHECK_WARN,
+            "; ".join(config_warnings),
+            hint="Исправьте значения переменных окружения (см. .env.example).",
+        ))
     overall = _overall(checks)
     backend = (settings.ocr_backend or "").strip().lower()
     models: list[str] = []
@@ -408,6 +440,7 @@ def collect_environment_status(
         "model": models[0] if models else None,
         "models": models,
         "providers": providers_info,
+        "config_warnings": config_warnings,
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "checks": checks,
     }

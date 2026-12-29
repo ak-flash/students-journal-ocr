@@ -1,7 +1,12 @@
 """Pydantic-схемы API."""
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.config import get_settings
+from app.files import ensure_allowed_photo
 
 
 class JournalCreated(BaseModel):
@@ -34,5 +39,20 @@ class CompareRequest(BaseModel):
     reference_id: int
 
 
-class RecognizeRequest(BaseModel):
-    sync: bool = False
+class ReferenceImport(BaseModel):
+    """Ручной разбор журнала в формате reference_*.json."""
+
+    model_config = ConfigDict(extra="allow")
+
+    group: str | None = None
+    title: str | None = None
+    photo: str | None = None
+    year: int | None = None
+    note: str | None = None
+    columns: list[str | dict[str, Any]] = Field(min_length=1)
+    students: list[dict[str, Any]] = Field(min_length=1)
+
+    @field_validator("photo")
+    @classmethod
+    def _validate_photo(cls, value: str | None) -> str | None:
+        return ensure_allowed_photo(value, get_settings())

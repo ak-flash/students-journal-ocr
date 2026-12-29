@@ -29,16 +29,60 @@ STAGE_LABELS: dict[str, str] = {
 }
 
 # Прогресс живёт в памяти процесса: журнал распознаётся в том же процессе,
-# что обслуживает HTTP-запросы (sync-запрос или BackgroundTasks).
+# что обслуживает HTTP-запросы (sync-запрос или BackgroundTasks). Завершённые
+# записи хранятся ограниченное время (TTL), чтобы словарь не рос бесконечно.
 _PROGRESS: dict[int, dict[str, Any]] = {}
 _PROGRESS_LOCK = threading.Lock()
+_PROGRESS_TTL_SECONDS = 3600.0
+_PROGRESS_MAX_ENTRIES = 500
+
+# Активные распознавания (защита от параллельного запуска одного журнала).
+_ACTIVE_RECOGNITIONS: set[int] = set()
+_ACTIVE_LOCK = threading.Lock()
 
 ProgressCallback = Callable[[str, str], None]
+
+
+def claim_recognition(journal_id: int) -> bool:
+    """Занять слот распознавания журнала; False — журнал уже распознаётся."""
+    with _ACTIVE_LOCK:
+        if journal_id in _ACTIVE_RECOGNITIONS:
+            return False
+        _ACTIVE_RECOGNITIONS.add(journal_id)
+        return True
+
+
+def release_recognition(journal_id: int) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE_RECOGNITIONS.discard(journal_id)
+
+
+def is_recognition_active(journal_id: int) -> bool:
+    with _ACTIVE_LOCK:
+        return journal_id in _ACTIVE_RECOGNITIONS
+
+
+def _prune_progress_locked(now: float) -> None:
+    expired = [
+        jid for jid, p in _PROGRESS.items()
+        if not p.get("active") and p.get("finished_at") is not None
+        and now - float(p["finished_at"]) > _PROGRESS_TTL_SECONDS
+    ]
+    for jid in expired:
+        _PROGRESS.pop(jid, None)
+    if len(_PROGRESS) <= _PROGRESS_MAX_ENTRIES:
+        return
+    finished = sorted(
+        (jid, p) for jid, p in _PROGRESS.items() if not p.get("active")
+    )
+    for jid, _ in finished[: max(0, len(_PROGRESS) - _PROGRESS_MAX_ENTRIES)]:
+        _PROGRESS.pop(jid, None)
 
 
 def reset_progress(journal_id: int) -> None:
     now = time.time()
     with _PROGRESS_LOCK:
+        _prune_progress_locked(now)
         _PROGRESS[journal_id] = {
             "stage": "queued",
             "label": STAGE_LABELS["queued"],
@@ -47,11 +91,13 @@ def reset_progress(journal_id: int) -> None:
             "updated_at": now,
             "active": True,
             "error": None,
+            "finished_at": None,
         }
 
 
 def update_progress(journal_id: int, stage: str, detail: str = "") -> None:
     with _PROGRESS_LOCK:
+        _prune_progress_locked(time.time())
         p = _PROGRESS.get(journal_id)
         if p is None:
             reset_progress(journal_id)
@@ -74,6 +120,7 @@ def finish_progress(journal_id: int, *, error: str | None = None) -> None:
         p["active"] = False
         p["error"] = error
         p["updated_at"] = now
+        p["finished_at"] = now
 
 
 def clear_progress(journal_id: int) -> None:
@@ -84,6 +131,7 @@ def clear_progress(journal_id: int) -> None:
 
 def get_recognition_progress(journal_id: int) -> dict[str, Any] | None:
     with _PROGRESS_LOCK:
+        _prune_progress_locked(time.time())
         p = _PROGRESS.get(journal_id)
         if p is None:
             return None
@@ -186,6 +234,9 @@ def recognize_journal(
 
 def recognize_journal_task(journal_id: int) -> None:
     """Обёртка для FastAPI BackgroundTasks: своя сессия, ошибки только логируются."""
-    result = recognize_journal(journal_id, raise_on_error=False)
-    if result.get("error"):
-        logger.error("Журнал %s: распознавание не удалось: %s", journal_id, result["error"])
+    try:
+        result = recognize_journal(journal_id, raise_on_error=False)
+        if result.get("error"):
+            logger.error("Журнал %s: распознавание не удалось: %s", journal_id, result["error"])
+    finally:
+        release_recognition(journal_id)

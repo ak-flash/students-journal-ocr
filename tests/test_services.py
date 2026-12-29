@@ -446,3 +446,25 @@ def test_compare_detects_differences(db_session, reference_journal):
     assert first["final_ok"] is False
     assert first["counts_matched"] == first["counts_total"] - 1
     assert first["ref_counts"]["reg2"] != first["cand_counts"]["reg2"]
+
+
+def test_exports_escape_formula_injection():
+    counts = {
+        "reg2": 1, "reg3": 0, "reg4": 0, "reg5": 0, "reg_nb": 0,
+        "fin2": 0, "fin3": 0, "fin4": 0, "fin5": 1,
+    }
+    row = {
+        "student_id": 1, "number": 1, "full_name": "=1+1",
+        **counts, "counts": counts,
+        "n_regular": 1, "avg_regular": 2.0, "n_final": 1, "avg_final": 5.0,
+        "n_credit": 0, "avg_credit": 0.0, "final_score": 3.5,
+        "status": "ok", "status_label": "ok",
+        "second": {**counts, "reg2": 2},
+    }
+    report = {"rows": [row]}
+    csv_text = report_to_csv(report).decode("utf-8-sig")
+    assert "'=1+1" in csv_text and ";=1+1" not in csv_text
+
+    wb = load_workbook(io.BytesIO(report_to_xlsx(report)))
+    assert wb["Итоги"].cell(row=2, column=2).value == "'=1+1"
+    assert wb["Расхождения"].cell(row=2, column=2).value == "'=1+1"

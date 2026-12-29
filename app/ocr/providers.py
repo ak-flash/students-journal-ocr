@@ -7,14 +7,19 @@
 """
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from app.config import Settings
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 PREPROCESS_MODES = ("none", "enhance")
+_BOOL_TRUE = ("1", "true", "yes", "on")
+_BOOL_FALSE = ("0", "false", "no", "off")
 
 
 @dataclass(frozen=True)
@@ -70,26 +75,61 @@ def normalize_preprocess(value: str | None, default: str = "enhance") -> str:
     return v if v in PREPROCESS_MODES else default
 
 
-def _opt_bool(value: str | None) -> bool | None:
+def _opt_bool(value: str | None, *, name: str = "") -> bool | None:
     s = (value or "").strip().lower()
     if not s:
         return None
-    if s in ("1", "true", "yes", "on"):
+    if s in _BOOL_TRUE:
         return True
-    if s in ("0", "false", "no", "off"):
+    if s in _BOOL_FALSE:
         return False
+    logger.warning(
+        "Некорректное значение %s=%r: ожидается true/false — параметр проигнорирован",
+        name or "bool-настройки", value,
+    )
     return None
 
 
-def _opt_int(value: str | None) -> int | None:
+def _opt_int(value: str | None, *, name: str = "") -> int | None:
     s = (value or "").strip()
     if not s:
         return None
     try:
         n = int(s)
     except ValueError:
+        logger.warning(
+            "Некорректное значение %s=%r: ожидается целое положительное число — параметр проигнорирован",
+            name or "int-настройки", value,
+        )
         return None
-    return n if n > 0 else None
+    if n <= 0:
+        logger.warning(
+            "Некорректное значение %s=%r: ожидается целое положительное число — параметр проигнорирован",
+            name or "int-настройки", value,
+        )
+        return None
+    return n
+
+
+def provider_config_warnings(settings: Settings) -> list[str]:
+    """Предупреждения о некорректных необязательных настройках провайдеров."""
+    warnings: list[str] = []
+    raw_bool = (settings.openai_2_json_mode or "").strip()
+    if raw_bool and raw_bool.lower() not in (*_BOOL_TRUE, *_BOOL_FALSE):
+        warnings.append(
+            f"OPENAI_2_JSON_MODE={raw_bool!r}: ожидается true/false — используется значение основного провайдера"
+        )
+    raw_int = (settings.openai_2_max_side or "").strip()
+    if raw_int:
+        try:
+            n = int(raw_int)
+        except ValueError:
+            n = 0
+        if n <= 0:
+            warnings.append(
+                f"OPENAI_2_MAX_SIDE={raw_int!r}: ожидается целое положительное число — используется значение основного провайдера"
+            )
+    return warnings
 
 
 def _opt_detail(value: str | None, inherited: str) -> str:
@@ -120,7 +160,7 @@ def openai_providers(settings: Settings) -> list[ProviderConfig]:
         base_url=base1,
         api_key=(settings.openai_api_key or "").strip(),
         model=(settings.openai_model or "").strip(),
-        detail=(settings.openai_vision_detail or "").strip(),
+        detail=_opt_detail(settings.openai_vision_detail, ""),
         json_mode=bool(settings.openai_json_mode),
         preprocess=normalize_preprocess(settings.openai_preprocess),
         max_side=int(settings.openai_max_side or 1600),
@@ -141,8 +181,8 @@ def openai_providers(settings: Settings) -> list[ProviderConfig]:
         # Тот же провайдер: ключ можно не дублировать.
         key2 = (settings.openai_2_api_key or "").strip() or primary.api_key
 
-    json_mode2 = _opt_bool(settings.openai_2_json_mode)
-    max_side2 = _opt_int(settings.openai_2_max_side)
+    json_mode2 = _opt_bool(settings.openai_2_json_mode, name="OPENAI_2_JSON_MODE")
+    max_side2 = _opt_int(settings.openai_2_max_side, name="OPENAI_2_MAX_SIDE")
     prep2 = (settings.openai_2_preprocess or "").strip()
     second = ProviderConfig(
         name="openai_2",
@@ -195,5 +235,6 @@ __all__ = [
     "group_providers",
     "normalize_preprocess",
     "openai_providers",
+    "provider_config_warnings",
     "provider_labels",
 ]

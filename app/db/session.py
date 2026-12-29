@@ -1,6 +1,7 @@
 """Подключение к БД, фабрика сессий."""
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -23,16 +24,23 @@ def make_engine(database_url: str) -> Engine:
     engine = create_engine(database_url, **kwargs)
 
     if database_url.startswith("sqlite"):
+        is_memory = ":memory:" in database_url or database_url.endswith("sqlite://")
+
         @event.listens_for(engine, "connect")
         def _sqlite_pragmas(dbapi_conn, _record):  # pragma: no cover - тонкая обвязка
             cur = dbapi_conn.cursor()
             cur.execute("PRAGMA foreign_keys=ON")
             cur.execute("PRAGMA busy_timeout=15000")
-            # WAL — чтобы фоновое распознавание не блокировало чтение из UI.
-            if ":memory:" not in database_url:
-                cur.execute("PRAGMA journal_mode=WAL")
+            if not is_memory:
+                # synchronous — настройка соединения; WAL (режим файла БД) выставлен один раз ниже.
                 cur.execute("PRAGMA synchronous=NORMAL")
             cur.close()
+
+        if not is_memory:
+            # journal_mode=WAL сохраняется в файле БД, поэтому достаточно выставить его
+            # один раз при создании engine, а не на каждом новом соединении.
+            with engine.connect() as conn:
+                conn.exec_driver_sql("PRAGMA journal_mode=WAL")
 
     return engine
 
@@ -51,15 +59,21 @@ def ensure_sqlite_dir(database_url: str) -> None:
 
 _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
+_ENGINE_LOCK = threading.Lock()
 
 
 def get_engine() -> Engine:
     global _engine, _SessionLocal
     if _engine is None:
-        url = get_settings().database_url
-        ensure_sqlite_dir(url)
-        _engine = make_engine(url)
-        _SessionLocal = sessionmaker(bind=_engine, autoflush=False, expire_on_commit=False, future=True)
+        with _ENGINE_LOCK:
+            if _engine is None:
+                url = get_settings().database_url
+                ensure_sqlite_dir(url)
+                engine = make_engine(url)
+                _SessionLocal = sessionmaker(
+                    bind=engine, autoflush=False, expire_on_commit=False, future=True
+                )
+                _engine = engine
     return _engine
 
 
@@ -72,10 +86,11 @@ def get_session_factory() -> sessionmaker[Session]:
 def reset_engine() -> None:
     """Сбросить глобальный engine (для тестов)."""
     global _engine, _SessionLocal
-    if _engine is not None:
-        _engine.dispose()
-    _engine = None
-    _SessionLocal = None
+    with _ENGINE_LOCK:
+        if _engine is not None:
+            _engine.dispose()
+        _engine = None
+        _SessionLocal = None
 
 
 def session_scope() -> Session:

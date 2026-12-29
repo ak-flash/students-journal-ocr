@@ -52,9 +52,19 @@ class Settings(BaseSettings):
 
     ocr_timeout_seconds: float = 600.0
     ocr_min_confidence: float = 0.60
+    # Повторы запроса к OCR-провайдеру при 429/5xx (Retry-After учитывается).
+    ocr_max_retries: int = 2
+    ocr_retry_backoff_seconds: float = 1.0
 
     upload_dir: Path = BASE_DIR / "data" / "uploads"
     cell_dir: Path = BASE_DIR / "data" / "cells"
+
+    # Защита API: если задан API_KEY, изменяющие запросы требуют заголовок X-API-Key.
+    api_key: str = ""
+    # Максимальный размер загружаемого фото (30 МБ по умолчанию).
+    max_upload_bytes: int = 30 * 1024 * 1024
+    # Минимальный интервал между активными проверками провайдеров (секунды, 0 — выключено).
+    probe_rate_limit_seconds: float = 5.0
 
     @property
     def upload_path(self) -> Path:

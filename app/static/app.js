@@ -19,6 +19,7 @@
     recogTimer: null,
     recogStart: null,
     recogProgress: null,
+    gridAbort: null,
   };
 
   const RECOG_POLL_MS = 1000;
@@ -71,8 +72,24 @@
     t._timer = setTimeout(() => t.classList.add("hidden"), 3200);
   }
 
+  function withApiKey(options) {
+    const opts = Object.assign({}, options || {});
+    const headers = new Headers(opts.headers || {});
+    const key = localStorage.getItem("sj_api_key");
+    if (key) headers.set("X-API-Key", key);
+    opts.headers = headers;
+    return opts;
+  }
+
   async function api(path, options) {
-    const res = await fetch(path, options);
+    let res = await fetch(path, withApiKey(options));
+    if (res.status === 401 && !options?.skipKeyPrompt) {
+      const entered = window.prompt("API защищён ключом. Введите API-ключ:");
+      if (entered && entered.trim()) {
+        localStorage.setItem("sj_api_key", entered.trim());
+        res = await fetch(path, withApiKey(options));
+      }
+    }
     if (!res.ok) {
       let detail = res.statusText;
       try {
@@ -264,14 +281,22 @@
 
   // ----------------------------------------------------------------- grid
   async function loadGrid() {
-    if (!state.currentId) return;
+    const id = state.currentId;
+    if (!id) return;
+    if (state.gridAbort) state.gridAbort.abort();
+    const controller = new AbortController();
+    state.gridAbort = controller;
     let grid;
     try {
-      grid = await api(`/api/journals/${state.currentId}/grid`);
+      grid = await api(`/api/journals/${id}/grid`, { signal: controller.signal });
     } catch (e) {
+      if (controller.signal.aborted || (e && e.name === "AbortError")) return;
+      if (state.currentId !== id) return;
       toast("Не удалось загрузить таблицу: " + e.message, true);
       return;
     }
+    // Быстрое переключение журналов: устаревший ответ не должен перерисовать чужую таблицу.
+    if (controller.signal.aborted || state.currentId !== id) return;
     state.grid = grid;
     renderWorkspace(grid);
     schedulePoll(grid.journal.status);
@@ -319,24 +344,72 @@
   }
 
   function stopRecogPolling() {
-    clearInterval(state.recogTimer);
+    clearTimeout(state.recogTimer);
     state.recogTimer = null;
     state.recogStart = null;
     state.recogProgress = null;
   }
 
+  function setRecognizeBusy(busy) {
+    const btn = $("#btn-recognize");
+    if (!btn) return;
+    btn.disabled = !!busy;
+    btn.textContent = busy ? "Распознаём…" : "Распознать";
+  }
+
+  async function afterRecognitionFinished(errorMessage) {
+    stopRecogPolling();
+    showRecogProgress(null);
+    setRecognizeBusy(false);
+    await loadJournals();
+    if (state.currentId) await loadGrid();
+    if (errorMessage) {
+      toast("Ошибка распознавания: " + errorMessage, true);
+      return;
+    }
+    const discrepancies = (state.grid && state.grid.discrepancy_count) || 0;
+    toast(discrepancies
+      ? `Проверочная модель насчитала другие количества оценок (расхождений: ${discrepancies}) — поля подсвечены оранжевым, под числом показано её значение. Правка поля снимает расхождение.`
+      : "Распознавание завершено");
+  }
+
   function startRecogPolling() {
-    clearInterval(state.recogTimer);
+    clearTimeout(state.recogTimer);
     if (!state.recogStart) state.recogStart = Date.now();
     showRecogProgress(state.recogProgress, true);
-    state.recogTimer = setInterval(async () => {
-      if (!state.currentId) return;
+    const tick = async () => {
+      if (!state.currentId) {
+        state.recogTimer = null;
+        return;
+      }
+      let finished = false;
+      let errorMessage = null;
       try {
         const res = await api(`/api/journals/${state.currentId}/progress`);
         const p = res.progress;
-        if (p) showRecogProgress(p, true);
-      } catch (e) { /* поллинг не должен ломать UI */ }
-    }, RECOG_POLL_MS);
+        if (p) {
+          showRecogProgress(p, true);
+          if (p.active === false) {
+            finished = true;
+            errorMessage = p.error || (p.stage === "error" ? p.detail : null);
+          }
+        }
+      } catch (e) {
+        if (e && e.message && e.message.includes("не найден")) {
+          stopRecogPolling();
+          setRecognizeBusy(false);
+          showRecogProgress(null);
+          return;
+        }
+        /* временная ошибка сети — продолжаем поллинг */
+      }
+      if (finished) {
+        await afterRecognitionFinished(errorMessage);
+        return;
+      }
+      state.recogTimer = setTimeout(tick, RECOG_POLL_MS);
+    };
+    state.recogTimer = setTimeout(tick, RECOG_POLL_MS);
   }
 
   function renderWorkspace(grid) {
@@ -357,10 +430,12 @@
         state.recogStart = j.progress.started_at * 1000;
       }
       showRecogProgress(j.progress, true);
+      setRecognizeBusy(true);
       if (!state.recogTimer) startRecogPolling();
     } else {
-      stopRecogPolling();
+      if (state.recogTimer) stopRecogPolling();
       showRecogProgress(null);
+      setRecognizeBusy(false);
     }
 
     $("#journal-progress").textContent = grid.students.length
@@ -369,11 +444,12 @@
       : "Данных распознавания пока нет";
 
     // фото (открывается в модальном окне по кнопке «Фото журнала» и по иконке в панели таблицы)
-    state.photoUrl = j.photo_path ? `/api/journals/${j.id}/photo` : null;
+    const hasPhoto = j.has_photo !== undefined ? !!j.has_photo : !!j.photo_path;
+    state.photoUrl = hasPhoto ? `/api/journals/${j.id}/photo` : null;
     ["#btn-photo", "#btn-photo-pane"].forEach((sel) => {
       const btn = $(sel);
-      btn.disabled = !j.photo_path;
-      btn.title = j.photo_path ? "Показать журнал (фото)" : "У этого журнала нет фото";
+      btn.disabled = !hasPhoto;
+      btn.title = hasPhoto ? "Показать журнал (фото)" : "У этого журнала нет доступного фото";
     });
     syncPhoto();
     applyZoom();
@@ -483,7 +559,7 @@
           if (ev.key === "Enter") { ev.preventDefault(); input.blur(); }
           if (ev.key === "Escape") { ev.preventDefault(); loadGrid(); }
         });
-        input.addEventListener("change", () => saveCounts(st, tr));
+        input.addEventListener("change", () => saveCounts(st, tr, input));
         td.appendChild(input);
         if (mismatch) {
           const note = el("span", "second-note", String(secondValue));
@@ -509,32 +585,59 @@
     table.appendChild(tbody);
   }
 
-  async function saveCounts(st, tr) {
+  function parseCountInput(input) {
+    const raw = String(input.value).trim();
+    const parsed = Number(raw === "" ? "0" : raw);
+    if (!Number.isInteger(parsed) || parsed < 0) return null;
+    return parsed;
+  }
+
+  function markCountInvalid(input, invalid) {
+    input.classList.toggle("invalid", !!invalid);
+    if (invalid) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+  }
+
+  async function saveCounts(st, tr, changedInput) {
     if (!state.currentId) return;
     const body = {};
+    let firstBad = null;
+    // Валидируем конкретные поля, не перезагружая таблицу при ошибке — остальные
+    // несохранённые правки в строке/таблице остаются на месте.
     for (const input of tr.querySelectorAll(".count-input")) {
-      const parsed = Number(String(input.value).trim() === "" ? "0" : input.value);
-      if (!Number.isInteger(parsed) || parsed < 0) {
-        toast("Количество должно быть целым числом ≥ 0", true);
-        await loadGrid();
-        return;
+      const parsed = parseCountInput(input);
+      if (parsed === null) {
+        markCountInvalid(input, true);
+        if (!firstBad) firstBad = input;
+        continue;
       }
+      markCountInvalid(input, false);
       body[input.dataset.field] = parsed;
+    }
+    if (firstBad) {
+      firstBad.focus();
+      if (typeof firstBad.select === "function") firstBad.select();
+      toast("Количество должно быть целым числом ≥ 0 — исправьте выделенное поле", true);
+      return;
     }
     const prev = st.counts || {};
     const changed = Object.keys(body).some((k) => Number(prev[k] || 0) !== body[k]);
     if (!changed) return;
+    const journalId = state.currentId;
     try {
-      await api(`/api/journals/${state.currentId}/students/${st.id}/counts`, {
+      await api(`/api/journals/${journalId}/students/${st.id}/counts`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       toast("Счётчики сохранены, итог пересчитан");
-      await loadGrid();
+      if (state.currentId === journalId) await loadGrid();
     } catch (e) {
       toast("Не удалось сохранить счётчики: " + e.message, true);
-      await loadGrid();
+      if (changedInput) {
+        markCountInvalid(changedInput, true);
+        changedInput.focus();
+      }
     }
   }
 
@@ -648,32 +751,28 @@
       await refreshEnv();
       return;
     }
-    const btn = $("#btn-recognize");
-    btn.disabled = true;
-    btn.textContent = "Распознаём…";
+    const hasData = !!(state.grid && state.grid.students && state.grid.students.length);
+    if (hasData && !window.confirm(
+      "Повторное распознавание заменит текущие данные журнала, включая ручные правки счётчиков. Продолжить?"
+    )) return;
+    const journalId = state.currentId;
     state.recogStart = Date.now();
+    state.recogProgress = null;
+    setRecognizeBusy(true);
     hideWorkspaceData();
     showRecogProgress({ stage: "queued", label: "Запуск распознавания", detail: "" }, true);
-    startRecogPolling();
     try {
-      const res = await api(`/api/journals/${state.currentId}/recognize?sync=true`, { method: "POST" });
-      // В уведомлении — только основная информация о конфликтах ячеек;
-      // детальные сообщения (типы колонок и т.п.) выводятся в блоке предупреждений.
-      const conflicts = (res.stats && res.stats.conflicts) || 0;
-      toast(conflicts
-        ? `Проверочная модель насчитала другие количества оценок (расхождений: ${conflicts}) — поля подсвечены оранжевым, под числом показано её значение. Правка поля снимает расхождение.`
-        : "Распознавание завершено");
-      await loadJournals();
-      await loadGrid();
+      // Фоновый режим: сервер сразу отвечает processing, прогресс забираем поллингом.
+      await api(`/api/journals/${journalId}/recognize`, { method: "POST" });
+      // Пользователь мог переключить журнал, пока шёл запрос.
+      if (state.currentId === journalId) startRecogPolling();
     } catch (e) {
-      toast("Ошибка распознавания: " + e.message, true);
-      await loadJournals();
-      await loadGrid();
-    } finally {
       stopRecogPolling();
       showRecogProgress(null);
-      btn.disabled = false;
-      btn.textContent = "Распознать";
+      setRecognizeBusy(false);
+      toast("Ошибка запуска распознавания: " + e.message, true);
+      await loadJournals();
+      if (state.currentId === journalId) await loadGrid();
     }
   }
 

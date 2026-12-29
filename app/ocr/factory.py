@@ -24,6 +24,8 @@ def _openai_adapter(settings: Settings, provider: ProviderConfig, label: str) ->
         json_mode=provider.json_mode,
         reasoning_effort=provider.reasoning_effort,
         label=label,
+        max_retries=settings.ocr_max_retries,
+        retry_backoff=settings.ocr_retry_backoff_seconds,
     )
 
 

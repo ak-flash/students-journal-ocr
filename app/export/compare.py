@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 COUNT_FIELDS = ("reg2", "reg3", "reg4", "reg5", "reg_nb", "fin2", "fin3", "fin4", "fin5")
@@ -43,6 +44,20 @@ def _counts(row: dict[str, Any]) -> dict[str, int]:
     return {k: int(row.get(k, 0) or 0) for k in COUNT_FIELDS}
 
 
+def _decimal(value: Any, quantum: str) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return Decimal(int(value))
+    return Decimal(str(value)).quantize(Decimal(quantum), rounding=ROUND_HALF_UP)
+
+
+def _same_score(a: Any, b: Any, quantum: str) -> bool:
+    """Сравнить числовые оценки как Decimal с нужной точностью (не float ==)."""
+    da, db = _decimal(a, quantum), _decimal(b, quantum)
+    return da == db
+
+
 def compare_reports(reference: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
     ref_rows = reference.get("rows", [])
     cand_rows = candidate.get("rows", [])
@@ -62,13 +77,13 @@ def compare_reports(reference: dict[str, Any], candidate: dict[str, Any]) -> dic
         grade_total += t
 
         final_total += 1
-        final_ok = rr.get("final_score") == cc.get("final_score")
+        final_ok = _same_score(rr.get("final_score"), cc.get("final_score"), "0.1")
         if final_ok:
             final_matched += 1
-        avg_final_ok = rr.get("avg_final") == cc.get("avg_final")
+        avg_final_ok = _same_score(rr.get("avg_final"), cc.get("avg_final"), "0.01")
         if avg_final_ok:
             avg_final_matched += 1
-        avg_regular_ok = rr.get("avg_regular") == cc.get("avg_regular")
+        avg_regular_ok = _same_score(rr.get("avg_regular"), cc.get("avg_regular"), "0.01")
         if avg_regular_ok:
             avg_regular_matched += 1
 

@@ -2,14 +2,21 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from app.config import get_settings
 from app.ocr.base import OcrCell, OcrColumn, OcrResult, OcrStudent
 from app.ocr.stub import sidecar_path
 
-ROOT = Path(__file__).resolve().parent.parent
-PHOTO = ROOT / "photos" / "PXL_20261226_042526368.jpg"
+def _synthetic_photo() -> bytes:
+    """Валидный JPEG для тестов загрузки (без зависимости от каталога photos/)."""
+    import cv2
+    import numpy as np
+
+    img = np.full((120, 80, 3), 255, dtype=np.uint8)
+    cv2.putText(img, "5", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (20, 20, 20), 4)
+    ok, encoded = cv2.imencode(".jpg", img)
+    assert ok
+    return encoded.tobytes()
 
 
 def _demo(client) -> int:
@@ -70,10 +77,10 @@ def test_demo_journal_full_flow(client):
     assert xlsx_resp.status_code == 200
     assert xlsx_resp.content[:2] == b"PK"
 
-    photo = client.get(f"/api/journals/{jid}/photo")
-    assert photo.status_code == 200
-    assert photo.headers["content-type"] == "image/jpeg"
-    assert len(photo.content) > 100_000
+    # У демо-эталона нет фото (photos/ не входит в репозиторий) — кнопка и эндпоинт фото недоступны.
+    assert grid["journal"]["has_photo"] is False
+    assert any(j["id"] == jid and j["has_photo"] is False for j in journals)
+    assert client.get(f"/api/journals/{jid}/photo").status_code == 404
 
     sid = grid["students"][0]["id"]
     student_res = client.get(f"/api/students/{sid}/result").json()
@@ -201,7 +208,7 @@ def test_delete_journal_with_content_and_photo(client):
     assert client.delete("/api/journals/999999").status_code == 404
 
 
-def test_delete_demo_journal_removes_data_but_keeps_fixture_photo(client):
+def test_delete_demo_journal_removes_data(client):
     jid = _demo(client)
     grid = client.get(f"/api/journals/{jid}/grid").json()
     assert len(grid["students"]) == 12
@@ -214,8 +221,6 @@ def test_delete_demo_journal_removes_data_but_keeps_fixture_photo(client):
     assert body["students_deleted"] == 12
     assert client.get(f"/api/journals/{jid}/grid").status_code == 404
     assert client.get(f"/api/students/{grid['students'][0]['id']}/result").status_code == 404
-    # фото эталона из репозитория не удаляется
-    assert (ROOT / "photos" / "PXL_20261226_042526368.jpg").exists()
 
 
 def test_upload_validation(client):
@@ -232,7 +237,7 @@ def test_upload_photo_and_recognize_with_stub(client, monkeypatch, tmp_path):
     r = client.post(
         "/api/journals",
         data={"group": "311 нед", "title": "Фото 311 нед"},
-        files={"file": (PHOTO.name, PHOTO.read_bytes(), "image/jpeg")},
+        files={"file": ("photo.jpg", _synthetic_photo(), "image/jpeg")},
     )
     assert r.status_code == 201, r.text
     jid = r.json()["id"]
@@ -366,10 +371,48 @@ def test_recognition_progress_stages(client, monkeypatch):
 
 def test_progress_endpoint_unknown_journal(client):
     r = client.get("/api/journals/999999/progress")
-    assert r.status_code == 200
-    assert r.json()["progress"] is None
+    assert r.status_code == 404
 
 
 def test_openapi_docs_available(client):
     assert client.get("/openapi.json").status_code == 200
     assert client.get("/docs").status_code == 200
+
+
+def test_upload_size_limit(client, monkeypatch):
+    monkeypatch.setenv("MAX_UPLOAD_BYTES", "1000")
+    get_settings.cache_clear()
+    r = client.post(
+        "/api/journals",
+        data={"group": "Большая", "title": "Лимит"},
+        files={"file": ("big.jpg", b"\xff\xd8\xff" + b"x" * 5000, "image/jpeg")},
+    )
+    assert r.status_code == 413
+    assert all(j["title"] != "Лимит" for j in client.get("/api/journals").json())
+
+
+def test_from_reference_rejects_external_photo_path(client):
+    payload = {
+        "group": "Путь",
+        "title": "Traversal",
+        "photo": "../../etc/passwd",
+        "columns": [{"header_raw": "Итоговая", "is_final": True}],
+        "students": [{"number": 1, "full_name_raw": "1. Иванов Иван", "cells": ["5"]}],
+    }
+    r = client.post("/api/journals/from-reference", json=payload)
+    assert r.status_code == 422
+    assert all(j["title"] != "Traversal" for j in client.get("/api/journals").json())
+
+
+def test_api_key_guards_mutating_requests(client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "api_key", "secret-key")
+    assert client.post("/api/journals/demo").status_code == 401
+    assert client.post("/api/journals/demo", headers={"X-API-Key": "wrong"}).status_code == 401
+    assert client.get("/api/journals").status_code == 200
+    ok = client.post("/api/journals/demo", headers={"X-API-Key": "secret-key"})
+    assert ok.status_code == 201
+    ok_bearer = client.post(
+        "/api/journals/demo", headers={"Authorization": "Bearer secret-key"}
+    )
+    assert ok_bearer.status_code == 201

@@ -22,7 +22,10 @@ COPY app ./app
 COPY fixtures ./fixtures
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
 RUN chmod +x ./docker-entrypoint.sh \
-    && mkdir -p /app/data/uploads /app/data/cells
+    && mkdir -p /app/data/uploads /app/data/cells \
+    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin app \
+    && chown -R app:app /app /home/app
+USER app
 
 EXPOSE 8000
 

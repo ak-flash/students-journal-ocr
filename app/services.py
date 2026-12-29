@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.calc import STATUS_CREDIT_ONLY, StudentResult, compute_from_counts, compute_student
 from app.config import Settings, get_settings
+from app.files import ensure_allowed_photo, resolve_photo
 from app.db import (
     Grade,
     Group,
@@ -69,17 +70,22 @@ def get_or_create_student(
     number: int | None,
     full_name_raw: str | None,
 ) -> Student:
-    """Найти студента в группе (по номеру, иначе по ФИО) или создать нового."""
+    """Найти студента в группе (по ФИО, иначе по номеру) или создать нового.
+
+    ФИО надёжнее номера: ошибка OCR в номере не должна привязывать строку
+    к чужому студенту, поэтому сначала ищем по очищенному ФИО и только потом
+    по номеру.
+    """
     raw = (full_name_raw or "").strip()
     name = clean_full_name(raw)
     number_from_raw, _ = parse_student_header(raw)
     number = number if number is not None else number_from_raw
 
     student: Student | None = None
-    if number is not None:
-        student = db.scalar(select(Student).where(Student.group_id == group_id, Student.number == number))
-    if student is None and name:
+    if name:
         student = db.scalar(select(Student).where(Student.group_id == group_id, Student.full_name == name))
+    if student is None and number is not None:
+        student = db.scalar(select(Student).where(Student.group_id == group_id, Student.number == number))
     if student is None:
         if not name:
             name = f"Студент {number if number is not None else '?'}"
@@ -574,10 +580,12 @@ def load_reference(
         reference = json.loads(Path(reference).read_text(encoding="utf-8"))
 
     group = get_or_create_group(db, group_name or reference.get("group") or "Без группы")
+    stored_photo = photo_path if photo_path is not None else reference.get("photo")
+    stored_photo = ensure_allowed_photo(stored_photo)
     journal = Journal(
         group_id=group.id,
         title=title or reference.get("title") or "Эталонный разбор",
-        photo_path=photo_path or reference.get("photo"),
+        photo_path=stored_photo,
         status="recognized",
     )
     db.add(journal)
@@ -696,6 +704,19 @@ def _result_to_dict(res: StudentResultRow | StudentResult | None) -> dict[str, A
     }
 
 
+def _stored_warnings(journal: Journal) -> list[str]:
+    """Предупреждения, сохранённые при распознавании (например, сбой модели ансамбля)."""
+    if not journal.warnings_json:
+        return []
+    try:
+        stored = json.loads(journal.warnings_json)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(stored, list):
+        return []
+    return [str(w) for w in stored]
+
+
 def _journal_warnings(rows: Sequence[StudentResultRow]) -> list[str]:
     warnings: list[str] = []
     if rows and all(r.n_final == 0 for r in rows) and any(r.n_regular for r in rows):
@@ -743,14 +764,7 @@ def build_grid(db: Session, journal_id: int) -> dict[str, Any]:
             "result": d,
         })
 
-    warnings: list[str] = []
-    if journal.warnings_json:
-        try:
-            stored = json.loads(journal.warnings_json)
-            if isinstance(stored, list):
-                warnings.extend(str(w) for w in stored)
-        except ValueError:
-            pass
+    warnings = _stored_warnings(journal)
     if discrepancy_count:
         warnings.append(
             f"Проверочная модель дала другие количества оценок у {discrepancy_count} студент(ов) — "
@@ -781,6 +795,7 @@ def _journal_dict(j: Journal) -> dict[str, Any]:
         "id": j.id, "group_id": j.group_id, "group": group_name, "title": j.title,
         "status": j.status,
         "photo_path": j.photo_path,
+        "has_photo": resolve_photo(j.photo_path) is not None,
         "uploaded_at": j.uploaded_at.isoformat() if j.uploaded_at else None,
         "progress": get_recognition_progress(j.id),
     }
@@ -819,7 +834,7 @@ def build_report(db: Session, journal_id: int) -> dict[str, Any]:
         "journal": _journal_dict(journal),
         "generated_at": _now().isoformat(),
         "rows": rows_out,
-        "warnings": _journal_warnings(list(results.values())),
+        "warnings": _stored_warnings(journal) + _journal_warnings(list(results.values())),
     }
 
 

@@ -11,6 +11,9 @@ students, cells), при отклонении делается один повт
 from __future__ import annotations
 
 import base64
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,8 @@ from app.ocr.base import OcrError, OcrResult, canonicalize_result, parse_vlm_jso
 from app.ocr.prompt import VLM_PROMPT
 
 PREPROCESS_MODES = ("none", "enhance")
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+MAX_RETRY_DELAY_SECONDS = 60.0
 
 _SCHEMA_REMINDER = (
     "\n\nОтвет не соответствует схеме ({reason}). Верни только один валидный JSON-объект "
@@ -47,6 +52,8 @@ class OpenAiCompatOcr:
         json_mode: bool = True,
         reasoning_effort: str = "",
         label: str | None = None,
+        max_retries: int = 2,
+        retry_backoff: float = 1.0,
         transport: httpx.BaseTransport | None = None,
         prompt: str = VLM_PROMPT,
     ) -> None:
@@ -64,6 +71,8 @@ class OpenAiCompatOcr:
         self.json_mode = bool(json_mode)
         # Усилие reasoning-модели (none | low | medium | high | xhigh); пусто — не передавать.
         self.reasoning_effort = (reasoning_effort or "").strip().lower()
+        self.max_retries = max(0, int(max_retries))
+        self.retry_backoff = max(0.0, float(retry_backoff))
         self.prompt = prompt
         self._transport = transport  # для тестов (httpx.MockTransport)
 
@@ -116,25 +125,39 @@ class OpenAiCompatOcr:
             payload["reasoning_effort"] = reasoning_effort
         return payload
 
+    def _retry_delay(self, resp: httpx.Response, attempt: int) -> float:
+        """Задержка перед повтором: Retry-After (секунды/дата) или экспоненциальный backoff."""
+        header = (resp.headers.get("retry-after") or "").strip()
+        delay: float | None = None
+        if header:
+            try:
+                delay = float(header)
+            except ValueError:
+                try:
+                    target = parsedate_to_datetime(header)
+                    if target.tzinfo is None:
+                        target = target.replace(tzinfo=timezone.utc)
+                    delay = (target - datetime.now(timezone.utc)).total_seconds()
+                except (TypeError, ValueError, OverflowError):
+                    delay = None
+        if delay is None or delay < 0:
+            delay = self.retry_backoff * (2 ** attempt)
+        return min(max(0.0, delay), MAX_RETRY_DELAY_SECONDS)
+
     def _chat(self, image_b64: str, prompt: str) -> tuple[str, str]:
-        """Запрос к провайдеру: (текст ответа, finish_reason)."""
+        """Запрос к провайдеру: (текст ответа, finish_reason).
+
+        При 429/5xx делается до ``max_retries`` повторов с backoff и учётом
+        заголовка Retry-After; 400/422 один раз повторяются без необязательных
+        параметров (response_format/detail/reasoning_effort).
+        """
         url = f"{self.base_url}/chat/completions"
         json_mode = self.json_mode
         detail = self.detail
         effort = self.reasoning_effort
         try:
             with httpx.Client(timeout=self.timeout, transport=self._transport) as client:
-                resp = client.post(
-                    url,
-                    json=self._payload(
-                        image_b64, prompt, json_mode=json_mode, detail=detail, reasoning_effort=effort
-                    ),
-                    headers=self._headers(),
-                )
-                if resp.status_code in (400, 422) and (json_mode or detail or effort):
-                    # Провайдер не поддерживает response_format / detail / reasoning_effort —
-                    # повторяем без них.
-                    json_mode, detail, effort = False, "", ""
+                for attempt in range(self.max_retries + 1):
                     resp = client.post(
                         url,
                         json=self._payload(
@@ -142,10 +165,27 @@ class OpenAiCompatOcr:
                         ),
                         headers=self._headers(),
                     )
-                if resp.status_code >= 400:
-                    body = (resp.text or "").strip().replace("\n", " ")[:300]
-                    raise OcrError(f"Провайдер {self.base_url} вернул {resp.status_code}: {body}")
-                data = resp.json()
+                    if resp.status_code in (400, 422) and (json_mode or detail or effort):
+                        # Провайдер не поддерживает response_format / detail / reasoning_effort —
+                        # повторяем без них.
+                        json_mode, detail, effort = False, "", ""
+                        resp = client.post(
+                            url,
+                            json=self._payload(
+                                image_b64, prompt, json_mode=json_mode, detail=detail, reasoning_effort=effort
+                            ),
+                            headers=self._headers(),
+                        )
+                    if resp.status_code in RETRYABLE_STATUS and attempt < self.max_retries:
+                        time.sleep(self._retry_delay(resp, attempt))
+                        continue
+                    if resp.status_code >= 400:
+                        body = (resp.text or "").strip().replace("\n", " ")[:300]
+                        raise OcrError(f"Провайдер {self.base_url} вернул {resp.status_code}: {body}")
+                    data = resp.json()
+                    break
+                else:  # pragma: no cover - цикл всегда выходит через break/raise
+                    raise OcrError(f"Провайдер {self.base_url} не ответил после повторов")
         except httpx.HTTPError as exc:
             raise OcrError(f"Провайдер недоступен ({self.base_url}): {exc}") from exc
         except ValueError as exc:

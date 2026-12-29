@@ -22,6 +22,8 @@ from app.imaging.preprocess import PreprocessResult
 PHOTOS = Path(__file__).resolve().parent.parent / "photos"
 PHOTO_1 = PHOTOS / "PXL_20261202_091659778.jpg"  # 345 лек
 PHOTO_2 = PHOTOS / "PXL_20261226_042526368.jpg"  # 311 нед
+_NEED_PHOTOS = not (PHOTO_1.exists() and PHOTO_2.exists())
+_SKIP_PHOTOS_REASON = "исходные фото в photos/ не входят в репозиторий"
 
 
 def _synthetic_table(cols: int = 6, rows: int = 10, cell: int = 100, margin: int = 40) -> np.ndarray:
@@ -89,7 +91,13 @@ def test_crop_cell_clamps_bounds():
     assert crop.shape[:2] == (15, 15)
 
 
-@pytest.mark.parametrize("photo", [PHOTO_1, PHOTO_2], ids=["345_lek", "311_ned"])
+@pytest.mark.parametrize(
+    "photo",
+    [
+        pytest.param(PHOTO_1, id="345_lek", marks=pytest.mark.skipif(_NEED_PHOTOS, reason=_SKIP_PHOTOS_REASON)),
+        pytest.param(PHOTO_2, id="311_ned", marks=pytest.mark.skipif(_NEED_PHOTOS, reason=_SKIP_PHOTOS_REASON)),
+    ],
+)
 def test_preprocess_real_photos(photo):
     prep = preprocess_image(photo)
     h, w = prep.image.shape[:2]
@@ -101,6 +109,7 @@ def test_preprocess_real_photos(photo):
     assert 0.02 < ink_fraction < 0.6
 
 
+@pytest.mark.skipif(_NEED_PHOTOS, reason=_SKIP_PHOTOS_REASON)
 def test_red_columns_detected_on_photo_311():
     prep = preprocess_image(PHOTO_2)
     bands = detect_red_bands(prep.image)
@@ -112,6 +121,7 @@ def test_red_columns_detected_on_photo_311():
     assert bands[0][0] > prep.image.shape[1] * 0.4
 
 
+@pytest.mark.skipif(_NEED_PHOTOS, reason=_SKIP_PHOTOS_REASON)
 def test_red_columns_detected_on_photo_345():
     prep = preprocess_image(PHOTO_1)
     bands = detect_red_bands(prep.image)
@@ -120,7 +130,13 @@ def test_red_columns_detected_on_photo_345():
     assert xs == sorted(xs)
 
 
-@pytest.mark.parametrize("photo", [PHOTO_1, PHOTO_2], ids=["345_lek", "311_ned"])
+@pytest.mark.parametrize(
+    "photo",
+    [
+        pytest.param(PHOTO_1, id="345_lek", marks=pytest.mark.skipif(_NEED_PHOTOS, reason=_SKIP_PHOTOS_REASON)),
+        pytest.param(PHOTO_2, id="311_ned", marks=pytest.mark.skipif(_NEED_PHOTOS, reason=_SKIP_PHOTOS_REASON)),
+    ],
+)
 def test_layout_on_real_photos_is_valid(photo):
     prep, layout = analyze_image(photo)
     ok, errors = layout.validate()

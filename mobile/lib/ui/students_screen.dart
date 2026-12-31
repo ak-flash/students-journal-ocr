@@ -272,9 +272,16 @@ class _StudentsScreenState extends State<StudentsScreen> {
   }
 
   Future<void> _addStudent(StudyGroup? group) async {
+    final groupId = group?.id;
+    final students = groupId == null
+        ? await widget.repository.listStudentsWithoutGroup()
+        : await widget.repository.listStudentsByGroup(groupId);
+    final nextJournalNumber = _nextJournalNumber(students);
+    if (!mounted) return;
     final draft = await showDialog<({String name, String journalNumber})>(
       context: context,
-      builder: (_) => _StudentDialog(group: group),
+      builder: (_) =>
+          _StudentDialog(group: group, initialJournalNumber: nextJournalNumber),
     );
     if (draft == null) return;
     final created = await widget.repository.createStudent(
@@ -859,23 +866,36 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
+/// Следующий номер студента в группе: максимальный номер + 1, в пределах 1..20.
+int _nextJournalNumber(List<Student> students) {
+  var max = 0;
+  for (final student in students) {
+    final number = int.tryParse(student.journalNumber.trim());
+    if (number != null && number > max) max = number;
+  }
+  return (max + 1).clamp(1, 20);
+}
+
 class _StudentDialog extends StatefulWidget {
-  const _StudentDialog({required this.group});
+  const _StudentDialog({required this.group, this.initialJournalNumber = 1});
 
   final StudyGroup? group;
+  final int initialJournalNumber;
 
   @override
   State<_StudentDialog> createState() => _StudentDialogState();
 }
 
 class _StudentDialogState extends State<_StudentDialog> {
+  static const _maxJournalNumber = 20;
+
   final _name = TextEditingController();
-  final _journal = TextEditingController();
+  bool _useName = true;
+  late int _journalNumber = widget.initialJournalNumber;
 
   @override
   void dispose() {
     _name.dispose();
-    _journal.dispose();
     super.dispose();
   }
 
@@ -887,7 +907,7 @@ class _StudentDialogState extends State<_StudentDialog> {
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (group != null) ...[
               Text(
@@ -896,24 +916,39 @@ class _StudentDialogState extends State<_StudentDialog> {
               ),
               const SizedBox(height: 8),
             ],
-            TextField(
-              controller: _name,
-              autofocus: true,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(
-                labelText: 'ФИО',
-                helperText: 'Можно оставить пустым, если указан номер',
-              ),
+            SegmentedButton<bool>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: true, label: Text('ФИО')),
+                ButtonSegment(value: false, label: Text('Номер студента')),
+              ],
+              selected: {_useName},
+              onSelectionChanged: (value) =>
+                  setState(() => _useName = value.first),
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: _journal,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Номер в журнале',
-                helperText: 'Можно указать вместо ФИО',
+            if (_useName)
+              TextField(
+                controller: _name,
+                autofocus: true,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(labelText: 'ФИО'),
+              )
+            else
+              DropdownButtonFormField<int>(
+                initialValue: _journalNumber,
+                decoration: const InputDecoration(
+                  labelText: 'Номер студента',
+                  helperText: 'Следующий номер подставлен автоматически',
+                ),
+                items: [
+                  for (var number = 1; number <= _maxJournalNumber; number++)
+                    DropdownMenuItem(value: number, child: Text('$number')),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _journalNumber = value);
+                },
               ),
-            ),
           ],
         ),
       ),
@@ -924,8 +959,8 @@ class _StudentDialogState extends State<_StudentDialog> {
         ),
         FilledButton(
           onPressed: () => Navigator.pop(context, (
-            name: _name.text.trim(),
-            journalNumber: _journal.text.trim(),
+            name: _useName ? _name.text.trim() : '',
+            journalNumber: _useName ? '' : '$_journalNumber',
           )),
           child: const Text('Сохранить'),
         ),
@@ -951,14 +986,28 @@ class _GroupDialogState extends State<_GroupDialog> {
   late final TextEditingController _number = TextEditingController(
     text: widget.group?.number ?? '',
   );
-  late final TextEditingController _year = TextEditingController(
-    text: widget.group?.year ?? widget.year,
-  );
   late final TextEditingController _customFaculty = TextEditingController();
+  late int _startYear;
 
   late int _course = widget.group?.course ?? 1;
   String? _faculty;
   String? _error;
+
+  static int _parseStartYear(String value) {
+    final match = RegExp(r'^(\d{4})').firstMatch(value.trim());
+    return int.tryParse(match?.group(1) ?? '') ?? DateTime.now().year;
+  }
+
+  /// Годы начала учебного года: текущий, один следующий и четыре прошлых.
+  /// Если у редактируемой группы сохранён другой год, он тоже остаётся.
+  List<int> get _yearOptions {
+    final base = _parseStartYear(widget.year);
+    final years = <int>{
+      for (var offset = -4; offset <= 1; offset++) base + offset,
+      _startYear,
+    };
+    return years.toList()..sort();
+  }
 
   List<String> get _facultyOptions {
     final base = <String>{...widget.faculties};
@@ -970,6 +1019,8 @@ class _GroupDialogState extends State<_GroupDialog> {
   @override
   void initState() {
     super.initState();
+    final groupYear = widget.group?.year.trim() ?? '';
+    _startYear = _parseStartYear(groupYear.isEmpty ? widget.year : groupYear);
     final current = widget.group?.faculty.trim() ?? '';
     if (current.isEmpty) {
       _faculty = widget.faculties.isEmpty ? _custom : widget.faculties.first;
@@ -984,7 +1035,6 @@ class _GroupDialogState extends State<_GroupDialog> {
   @override
   void dispose() {
     _number.dispose();
-    _year.dispose();
     _customFaculty.dispose();
     super.dispose();
   }
@@ -1004,7 +1054,7 @@ class _GroupDialogState extends State<_GroupDialog> {
         faculty: faculty,
         course: _course,
         number: number,
-        year: _year.text.trim(),
+        year: '$_startYear/${_startYear + 1}',
       ),
     );
   }
@@ -1055,14 +1105,31 @@ class _GroupDialogState extends State<_GroupDialog> {
               ),
             ],
             const SizedBox(height: 12),
-            TextField(
-              controller: _year,
-              keyboardType: TextInputType.text,
-              decoration: const InputDecoration(
-                labelText: 'Учебный год',
-                hintText: '2025/2026',
-                helperText: 'Можно изменить, по умолчанию текущий',
-              ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    initialValue: _startYear,
+                    decoration: const InputDecoration(labelText: 'Учебный год'),
+                    items: [
+                      for (final year in _yearOptions)
+                        DropdownMenuItem(value: year, child: Text('$year')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) setState(() => _startYear = value);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: Text(
+                    '/ ${_startYear + 1}',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+              ],
             ),
             if (_error != null) ...[
               const SizedBox(height: 8),

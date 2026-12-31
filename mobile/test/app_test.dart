@@ -48,8 +48,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('85,00'), findsWidgets);
 
-    // Бонус +5.
-    await tester.enterText(fields.at(2), '5');
+    // Бонус +5: поле появляется после нажатия кнопки «Бонус».
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Бонус'));
+    await tester.pump(const Duration(milliseconds: 500));
+    final bonusField = find.descendant(
+      of: find.byType(Card),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(bonusField.at(2), '5');
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('90,00'), findsWidgets);
 
@@ -60,8 +66,8 @@ void main() {
       of: find.byType(AlertDialog),
       matching: find.byType(TextField),
     );
-    await tester.enterText(dialogFields.at(0), '2025/2026');
-    await tester.enterText(dialogFields.at(1), '80');
+    expect(find.text('По 100-балльной шкале'), findsOneWidget);
+    await tester.enterText(dialogFields.at(0), '80');
     await tester.tap(find.text('Сохранить'));
     await tester.pump(const Duration(milliseconds: 500));
 
@@ -96,7 +102,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Зачёт сдан, а Нб ещё нет — предупреждения нет.
-    expect(find.text('Зачёт сдан'), findsOneWidget);
+    expect(find.byTooltip('Зачёт сдан'), findsOneWidget);
     expect(find.text('Есть Нб'), findsOneWidget);
     expect(find.textContaining('Итог в зачётку ставить нельзя'), findsNothing);
 
@@ -125,7 +131,7 @@ void main() {
     expect(find.text('предварительный'), findsOneWidget);
   });
 
-  testWidgets('бонус и штраф вручную: без лимита, предупреждение при > 10', (
+  testWidgets('бонус и штраф вручную: компактные кнопки и поле по нажатию', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1000, 3200);
@@ -145,22 +151,25 @@ void main() {
     await tester.tap(find.text('Сидоров'));
     await tester.pumpAndSettle();
 
-    final fields = find.byType(TextField);
-    await tester.enterText(fields.at(2), '15');
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.byTooltip('Проверьте значение'), findsOneWidget);
-    expect(find.textContaining('Обычно бонус'), findsNothing);
+    // Изначально полей ввода нет — только кнопки «+ Бонус» и «− Штраф».
+    expect(
+      find.descendant(of: find.byType(Card), matching: find.byType(TextField)),
+      findsNWidgets(2),
+    );
+    expect(find.text('0 или больше'), findsNothing);
 
-    // Текст показывается только по нажатию на иконку.
-    await tester.tap(find.byTooltip('Проверьте значение'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Бонус'));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Обычно бонус не больше 10.'), findsOneWidget);
-    await tester.tap(find.text('Понятно'));
+    final bonusField = find.widgetWithText(TextField, 'Бонус, баллов');
+    await tester.enterText(bonusField, '15');
     await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byTooltip('Проверьте значение'), findsNothing);
 
-    await tester.enterText(fields.at(3), '12.5');
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Штраф'));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.byTooltip('Проверьте значение'), findsNWidgets(2));
+    final penaltyField = find.widgetWithText(TextField, 'Штраф, баллов');
+    await tester.enterText(penaltyField, '12.5');
+    await tester.pump(const Duration(milliseconds: 500));
 
     final saved = await repository.currentSemester(student.id!);
     expect(saved!.bonusH, 1500);
@@ -217,6 +226,52 @@ void main() {
     final savedStudent = (await repository.listStudents()).single;
     expect(savedStudent.groupId, isNotNull);
     expect(savedStudent.group, '101');
+  });
+
+  testWidgets('новый студент: переключатель ФИО / номер, автонумерация 1..20', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 3200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final repository = FakeRepository();
+    final group = await repository.createGroup(number: '101');
+
+    await tester.pumpWidget(StudentRatingApp(repository: repository));
+    await tester.pumpAndSettle();
+
+    Future<void> addByJournal({int? pick}) async {
+      await tester.tap(find.text('Добавить студента').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Номер студента'));
+      await tester.pumpAndSettle();
+      if (pick != null) {
+        await tester.tap(find.byType(DropdownButtonFormField<int>));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('$pick').last);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('Сохранить'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+
+    await addByJournal();
+    expect(
+      (await repository.listStudentsByGroup(group.id!)).single.journalNumber,
+      '1',
+    );
+
+    await addByJournal();
+    expect(find.text('№ 2'), findsOneWidget);
+
+    await addByJournal(pick: 5);
+    expect(find.text('№ 5'), findsOneWidget);
+    final saved = await repository.listStudentsByGroup(group.id!);
+    expect(saved.map((s) => s.journalNumber).toList(), ['1', '2', '5']);
   });
 
   testWidgets('номер в журнале вместо ФИО', (tester) async {
@@ -338,6 +393,57 @@ void main() {
     expect(find.text('Сводка · 101'), findsOneWidget);
     expect(find.text('Альфа'), findsOneWidget);
     expect(find.text('Гамма'), findsNothing);
+  });
+
+  testWidgets('режим счёта: крупные кнопки, живой счётчик, отмена', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 3200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final repository = FakeRepository();
+    final student = await repository.createStudent(name: 'Иванов Иван');
+
+    await tester.pumpWidget(StudentRatingApp(repository: repository));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Иванов Иван'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Режим счёта'));
+    await tester.pumpAndSettle();
+    expect(find.text('× 0'), findsNWidgets(4));
+
+    // Кнопка оценки 5 — четвёртая строка.
+    final five = find.byIcon(Icons.add_circle_outline).at(3);
+    await tester.tap(five);
+    await tester.pump();
+    await tester.tap(five);
+    await tester.pump();
+    expect(find.text('× 2'), findsOneWidget);
+
+    // Отмена снимает последнее нажатие.
+    await tester.tap(find.text('Отменить'));
+    await tester.pump();
+    expect(find.text('× 1'), findsOneWidget);
+
+    // Итоговые считаются отдельно.
+    await tester.tap(find.text('Итоговые').last);
+    await tester.pump();
+    expect(find.text('× 0'), findsNWidgets(4));
+    await tester.tap(find.byIcon(Icons.add_circle_outline).at(1));
+    await tester.pump();
+    expect(find.text('× 1'), findsOneWidget);
+
+    // До «Готово» данные не меняются.
+    expect((await repository.currentSemester(student.id!))!.reg5, 0);
+
+    await tester.tap(find.text('Готово'));
+    await tester.pumpAndSettle();
+    final saved = await repository.currentSemester(student.id!);
+    expect(saved!.reg5, 1);
+    expect(saved.fin3, 1);
   });
 
   testWidgets('группы: при большом числе все свёрнуты по умолчанию', (

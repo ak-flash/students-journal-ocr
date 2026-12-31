@@ -92,6 +92,28 @@ void main() {
       expect(r.creditState, CreditState.empty);
       expect(r.rating100H, 10000);
     });
+
+    test('прошлые семестры входят в среднее всех семестров', () {
+      // Текущий base100 = 94, прошлый итог = 80 → среднее 87.
+      // Зачёт 70 → (87 + 70) / 2 = 78,50.
+      final r = calculateRating(
+        reg4: 2,
+        reg5: 1,
+        fin5: 2,
+        previousFinalHs: [8000],
+        credit: 70,
+      );
+      expect(r.avgSemestersH, 8700);
+      expect(r.semesterCount, 2);
+      expect(r.rating100H, 7850);
+      expect(r.final100H, 7850);
+    });
+
+    test('без оценок текущего семестра, но с прошлыми', () {
+      final r = calculateRating(previousFinalHs: [8000], credit: 70);
+      expect(r.avgSemestersH, 8000);
+      expect(r.rating100H, 7500);
+    });
   });
 
   group('Бонусы, штрафы и итог', () {

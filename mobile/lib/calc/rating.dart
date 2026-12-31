@@ -14,6 +14,8 @@ class RatingBreakdown {
     required this.base5H,
     required this.snappedBase5H,
     required this.base100,
+    required this.avgSemestersH,
+    required this.semesterCount,
     required this.credit,
     required this.creditState,
     required this.threshold,
@@ -28,6 +30,12 @@ class RatingBreakdown {
   final int? base5H;
   final int? snappedBase5H;
   final int? base100;
+
+  /// Среднее всех семестров (текущий base100 и прошлые итоги), в сотых.
+  final int? avgSemestersH;
+
+  /// Сколько семестров учтено в среднем (включая текущий).
+  final int semesterCount;
   final int? credit;
   final CreditState creditState;
   final int threshold;
@@ -62,6 +70,7 @@ RatingBreakdown calculateRating({
   int fin4 = 0,
   int fin5 = 0,
   int? baseOverrideH,
+  Iterable<int> previousFinalHs = const [],
   int? credit,
   int bonusH = 0,
   int penaltyH = 0,
@@ -82,15 +91,26 @@ RatingBreakdown calculateRating({
   final snappedBase5H = base5H == null ? null : snapBase5Up(base5H);
   final base100 = snappedBase5H == null ? null : scaleTable[snappedBase5H];
 
+  final semesterScores = <int>[
+    ...previousFinalHs,
+    if (base100 != null) base100 * 100,
+  ];
+  final avgSemestersH = semesterScores.isEmpty
+      ? null
+      : ceilDiv(
+          semesterScores.fold<int>(0, (sum, value) => sum + value),
+          semesterScores.length,
+        );
+
   final creditState = credit == null
       ? CreditState.empty
       : (credit >= threshold ? CreditState.passed : CreditState.failed);
 
   int? rating100H;
-  if (base100 != null) {
+  if (avgSemestersH != null) {
     rating100H = creditState == CreditState.passed
-        ? ceilDiv(base100 * 100 + credit! * 100, 2)
-        : base100 * 100;
+        ? ceilDiv(avgSemestersH + credit! * 100, 2)
+        : avgSemestersH;
   }
 
   int? final100H;
@@ -105,6 +125,8 @@ RatingBreakdown calculateRating({
     base5H: base5H,
     snappedBase5H: snappedBase5H,
     base100: base100,
+    avgSemestersH: avgSemestersH,
+    semesterCount: semesterScores.length,
     credit: credit,
     creditState: creditState,
     threshold: threshold,

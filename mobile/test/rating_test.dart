@@ -1,0 +1,144 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:student_rating/calc/rating.dart';
+import 'package:student_rating/calc/scale.dart';
+import 'package:student_rating/util/format.dart';
+
+void main() {
+  group('Таблица 5 → 100', () {
+    test('точные значения', () {
+      expect(base5To100(500), 100);
+      expect(base5To100(400), 76);
+      expect(base5To100(300), 61);
+      expect(base5To100(200), 1);
+      expect(base5To100(447), 90);
+    });
+
+    test('подтягивание вверх', () {
+      expect(snapBase5Up(444), 447);
+      expect(base5To100(444), 90);
+      expect(snapBase5Up(448), 450);
+      expect(base5To100(448), 91);
+      expect(snapBase5Up(467), 470);
+      expect(base5To100(467), 94);
+    });
+
+    test('границы', () {
+      expect(base5To100(0), 1);
+      expect(base5To100(199), 1);
+      expect(base5To100(501), 100);
+    });
+  });
+
+  group('Средние и base', () {
+    test('обычные 4,4,5 → 4,33', () {
+      final r = calculateRating(reg4: 2, reg5: 1, fin5: 2);
+      expect(r.avgRegularH, 433);
+      expect(r.avgFinalH, 500);
+      expect(r.base5H, 467);
+      expect(r.snappedBase5H, 470);
+      expect(r.base100, 94);
+    });
+
+    test('без итоговых — base по обычным', () {
+      final r = calculateRating(reg4: 4);
+      expect(r.avgRegularH, 400);
+      expect(r.avgFinalH, isNull);
+      expect(r.base5H, 400);
+      expect(r.base100, 76);
+    });
+
+    test('без обычных — base по итоговым', () {
+      final r = calculateRating(fin5: 2);
+      expect(r.base5H, 500);
+      expect(r.base100, 100);
+    });
+
+    test('нет оценок — нет расчёта', () {
+      final r = calculateRating();
+      expect(r.base5H, isNull);
+      expect(r.rating100H, isNull);
+      expect(r.final100H, isNull);
+    });
+
+    test('ручное среднее имеет приоритет', () {
+      final r = calculateRating(reg5: 10, baseOverrideH: 433);
+      expect(r.base5H, 433);
+      expect(r.snappedBase5H, 433);
+      expect(r.base100, 86);
+    });
+  });
+
+  group('Зачёт и рейтинг', () {
+    test('зачёт 70 при base 94 → 82,00', () {
+      final r = calculateRating(reg4: 2, reg5: 1, fin5: 2, credit: 70);
+      expect(r.creditState, CreditState.passed);
+      expect(r.rating100H, 8200);
+    });
+
+    test('зачёт 61 учитывается', () {
+      final r = calculateRating(reg3: 1, credit: 61);
+      expect(r.creditState, CreditState.passed);
+      expect(r.rating100H, 6100);
+    });
+
+    test('зачёт 60 не учитывается', () {
+      final r = calculateRating(reg4: 2, credit: 60);
+      expect(r.creditState, CreditState.failed);
+      expect(r.rating100H, 7600);
+    });
+
+    test('без зачёта рейтинг равен base100', () {
+      final r = calculateRating(reg5: 1);
+      expect(r.creditState, CreditState.empty);
+      expect(r.rating100H, 10000);
+    });
+  });
+
+  group('Бонусы, штрафы и итог', () {
+    test('бонус и штраф', () {
+      final r = calculateRating(
+        reg4: 2,
+        reg5: 1,
+        fin5: 2,
+        credit: 70,
+        bonusH: 500,
+        penaltyH: 200,
+      );
+      expect(r.final100H, 8500);
+    });
+
+    test('нижняя граница 0', () {
+      final r = calculateRating(reg2: 1, bonusH: 0, penaltyH: 2000);
+      expect(r.final100H, 0);
+    });
+
+    test('верхняя граница 100', () {
+      final r = calculateRating(reg5: 1, bonusH: 2000);
+      expect(r.final100H, 10000);
+    });
+
+    test('общий рейтинг — среднее вверх до сотых', () {
+      expect(overallRatingHundredths([8200, 8501]), 8351);
+      expect(overallRatingHundredths([8200, 8500]), 8350);
+      expect(overallRatingHundredths([8300]), 8300);
+      expect(overallRatingHundredths([]), isNull);
+    });
+  });
+
+  group('Разбор чисел', () {
+    test('parseHundredths', () {
+      expect(parseHundredths('4,67'), 467);
+      expect(parseHundredths('4.67'), 467);
+      expect(parseHundredths('5'), 500);
+      expect(parseHundredths('4,675'), 468);
+      expect(parseHundredths(''), isNull);
+      expect(parseHundredths('abc'), isNull);
+    });
+
+    test('formatHundredths', () {
+      expect(formatHundredths(467), '4,67');
+      expect(formatHundredths(8200), '82,00');
+      expect(formatHundredths(0), '0,00');
+    });
+  });
+}

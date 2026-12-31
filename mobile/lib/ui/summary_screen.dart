@@ -254,7 +254,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            'Есть Нб · в зачётку нельзя',
+                            'Есть Нб',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.error,
                               fontWeight: FontWeight.w600,

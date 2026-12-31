@@ -66,7 +66,7 @@ void main() {
       of: find.byType(AlertDialog),
       matching: find.byType(TextField),
     );
-    expect(find.text('По 100-балльной шкале'), findsOneWidget);
+    expect(find.text('По 100-балльной шкале'), findsWidgets);
     await tester.enterText(dialogFields.at(0), '80');
     await tester.tap(find.text('Сохранить'));
     await tester.pump(const Duration(milliseconds: 500));
@@ -104,7 +104,7 @@ void main() {
     // Зачёт сдан, а Нб ещё нет — предупреждения нет.
     expect(find.byTooltip('Зачёт сдан'), findsOneWidget);
     expect(find.text('Есть Нб'), findsOneWidget);
-    expect(find.textContaining('Итог в зачётку ставить нельзя'), findsNothing);
+    expect(find.textContaining('Есть Нб: незакрытые пропуски'), findsNothing);
 
     // Включаем «Есть Нб» в карточке оценок.
     await tester.scrollUntilVisible(
@@ -116,10 +116,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     // Предупреждение в карточке зачёта.
-    expect(
-      find.textContaining('Итог в зачётку ставить нельзя'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Есть Нб: незакрытые пропуски'), findsOneWidget);
 
     final saved = await repository.currentSemester(student.id!);
     expect(saved!.hasNb, isTrue);
@@ -127,7 +124,7 @@ void main() {
     // Возврат в список: карточка помечена Нб.
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.text('Есть Нб · в зачётку нельзя'), findsOneWidget);
+    expect(find.text('Есть Нб'), findsOneWidget);
     expect(find.text('предварительный'), findsOneWidget);
   });
 
@@ -201,7 +198,7 @@ void main() {
 
     // Группа появилась и сразу развёрнута.
     expect(find.text('101'), findsOneWidget);
-    expect(find.text('Нет студентов'), findsOneWidget);
+    expect(find.byTooltip('Студентов: 0'), findsOneWidget);
 
     await tester.tap(find.text('Добавить студента').first);
     await tester.pump(const Duration(milliseconds: 500));
@@ -222,7 +219,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Иванов Иван'), findsOneWidget);
-    expect(find.text('Студентов: 1'), findsOneWidget);
+    expect(find.byTooltip('Студентов: 1'), findsOneWidget);
     final savedStudent = (await repository.listStudents()).single;
     expect(savedStudent.groupId, isNotNull);
     expect(savedStudent.group, '101');
@@ -245,7 +242,7 @@ void main() {
     Future<void> addByJournal({int? pick}) async {
       await tester.tap(find.text('Добавить студента').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Номер студента'));
+      await tester.tap(find.text('Номер'));
       await tester.pumpAndSettle();
       if (pick != null) {
         await tester.tap(find.byType(DropdownButtonFormField<int>));

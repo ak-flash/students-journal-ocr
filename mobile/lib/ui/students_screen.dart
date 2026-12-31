@@ -560,11 +560,43 @@ class _GroupCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          title,
-                          style: theme.textTheme.titleMedium,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                title,
+                                style: theme.textTheme.titleMedium,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Tooltip(
+                              message: 'Студентов: $totalCount',
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.secondaryContainer,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '$totalCount',
+                                  style: theme.textTheme.labelMedium?.copyWith(
+                                    color:
+                                        theme.colorScheme.onSecondaryContainer,
+                                    fontWeight: FontWeight.w700,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -573,16 +605,6 @@ class _GroupCard extends StatelessWidget {
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
                           maxLines: 2,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          totalCount == 0
-                              ? 'Нет студентов'
-                              : 'Студентов: $totalCount',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.primary,
-                            fontWeight: FontWeight.w600,
-                          ),
                         ),
                         if (hasNb) ...[
                           const SizedBox(height: 4),
@@ -746,7 +768,7 @@ class _StudentCard extends StatelessWidget {
                   if (row.updatedAt != null) ...[
                     const SizedBox(height: 2),
                     Text(
-                      'Заполнено: ${formatDateTime(row.updatedAt!)}',
+                      formatDateTime(row.updatedAt!),
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
@@ -764,7 +786,7 @@ class _StudentCard extends StatelessWidget {
                         ),
                         const SizedBox(width: 4),
                         Text(
-                          'Есть Нб · в зачётку нельзя',
+                          'Есть Нб',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.error,
                             fontWeight: FontWeight.w600,
@@ -919,8 +941,8 @@ class _StudentDialogState extends State<_StudentDialog> {
             SegmentedButton<bool>(
               showSelectedIcon: false,
               segments: const [
+                ButtonSegment(value: false, label: Text('Номер')),
                 ButtonSegment(value: true, label: Text('ФИО')),
-                ButtonSegment(value: false, label: Text('Номер студента')),
               ],
               selected: {_useName},
               onSelectionChanged: (value) =>
@@ -939,7 +961,6 @@ class _StudentDialogState extends State<_StudentDialog> {
                 initialValue: _journalNumber,
                 decoration: const InputDecoration(
                   labelText: 'Номер студента',
-                  helperText: 'Следующий номер подставлен автоматически',
                 ),
                 items: [
                   for (var number = 1; number <= _maxJournalNumber; number++)

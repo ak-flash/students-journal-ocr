@@ -117,5 +117,4 @@ APK: `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`
 (для большинства телефонов; есть также armeabi-v7a и x86_64).
 
 Release сейчас подписан debug-ключом из шаблона Flutter — для установки
-на телефон этого достаточно. Для публикации в Google Play добавьте свой
-ключ подписи в `android/app/build.gradle.kts`.
+на телефон этого достаточно.

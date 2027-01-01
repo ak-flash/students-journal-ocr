@@ -43,17 +43,14 @@ void main() {
 
     // Зачёт 70. После ввода текста не используем pumpAndSettle:
     // курсор в поле мигает и постоянно планирует кадры.
-    final fields = find.byType(TextField);
-    await tester.enterText(fields.at(1), '70');
+    final creditField = find.widgetWithText(TextField, 'из 100');
+    await tester.enterText(creditField, '70');
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('85,00'), findsWidgets);
 
     // Бонус +5.
-    final bonusField = find.descendant(
-      of: find.byType(Card),
-      matching: find.byType(TextField),
-    );
-    await tester.enterText(bonusField.at(2), '5');
+    final bonusField = find.widgetWithText(TextField, 'Бонус');
+    await tester.enterText(bonusField, '5');
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('90,00'), findsWidgets);
 
@@ -126,10 +123,10 @@ void main() {
     expect(find.text('предварительный'), findsOneWidget);
   });
 
-  testWidgets('бонус и штраф вручную: компактные кнопки и поле по нажатию', (
+  testWidgets('бонус и штраф вручную: подписанные поля равной ширины', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(1000, 3200);
+    tester.view.physicalSize = const Size(360, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -146,29 +143,38 @@ void main() {
     await tester.tap(find.text('Сидоров'));
     await tester.pumpAndSettle();
 
-    // Поля бонуса и штрафа видны сразу, друг на другой строке с ними.
+    // Все четыре поля видны сразу, с постоянными подписями и равной шириной
+    // для бонуса и штрафа; высота не ниже минимальной цели касания 48.
     final allFields = find.descendant(
       of: find.byType(Card),
       matching: find.byType(TextField),
     );
     expect(allFields, findsNWidgets(4));
-    // Поля среднего балла и зачёта компактные, не на всю ширину.
-    expect(tester.getSize(allFields.at(0)).width, lessThanOrEqualTo(100));
-    expect(tester.getSize(allFields.at(1)).width, lessThanOrEqualTo(100));
+    for (var i = 0; i < 4; i++) {
+      expect(tester.getSize(allFields.at(i)).height, greaterThanOrEqualTo(48));
+    }
+    expect(
+      tester.getSize(allFields.at(1)).width,
+      tester.getSize(allFields.at(2)).width,
+    );
+    expect(tester.getSize(allFields.at(1)).width, greaterThan(120));
+    expect(find.text('Среднее за семестр'), findsOneWidget);
+    expect(find.text('Средний балл (из 5)'), findsOneWidget);
+    expect(find.text('Итог, баллы'), findsOneWidget);
     expect(find.text('0 или больше'), findsNothing);
 
-    final bonusField = find.widgetWithText(TextField, 'Бонус, баллов');
-    final penaltyField = find.widgetWithText(TextField, 'Штраф, баллов');
+    final bonusField = find.widgetWithText(TextField, 'Бонус');
+    final penaltyField = find.widgetWithText(TextField, 'Штраф');
     await tester.enterText(bonusField, '15');
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byTooltip('Проверьте значение'), findsNothing);
-    expect(find.text('Бонус'), findsOneWidget);
-    expect(find.text('Штраф'), findsNothing);
+    expect(find.text('+15'), findsOneWidget);
+    expect(find.text('−12'), findsNothing);
 
     await tester.enterText(penaltyField, '12');
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Бонус'), findsOneWidget);
-    expect(find.text('Штраф'), findsOneWidget);
+    expect(find.text('+15'), findsOneWidget);
+    expect(find.text('−12'), findsOneWidget);
 
     final saved = await repository.currentSemester(student.id!);
     expect(saved!.bonusH, 1500);

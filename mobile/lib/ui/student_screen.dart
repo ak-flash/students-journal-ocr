@@ -465,25 +465,14 @@ class _StudentScreenState extends State<StudentScreen> {
                       _updateCurrent(current.copyWith(hasNb: value)),
                 ),
                 const SizedBox(height: cardGap),
-                _BaseCard(
+                _SemesterCard(
                   controller: _base,
+                  bonus: _bonus,
+                  penalty: _penalty,
                   rating: rating,
                   hasOverride: current.baseOverrideH != null,
                   onChanged: _onBaseChanged,
                   onReset: _resetBase,
-                ),
-                const SizedBox(height: cardGap),
-                _CreditCard(
-                  controller: _credit,
-                  rating: rating,
-                  threshold: _threshold,
-                  hasNb: current.hasNb,
-                  onChanged: _onCreditChanged,
-                ),
-                const SizedBox(height: cardGap),
-                _BonusCard(
-                  bonus: _bonus,
-                  penalty: _penalty,
                   onBonusChanged: _onBonusChanged,
                   onPenaltyChanged: _onPenaltyChanged,
                 ),
@@ -494,6 +483,14 @@ class _StudentScreenState extends State<StudentScreen> {
                   onAdd: _addPreviousSemester,
                   onEdit: _editPreviousSemester,
                   onDelete: _deletePreviousSemester,
+                ),
+                const SizedBox(height: cardGap),
+                _CreditCard(
+                  controller: _credit,
+                  rating: rating,
+                  threshold: _threshold,
+                  hasNb: current.hasNb,
+                  onChanged: _onCreditChanged,
                 ),
                 const SizedBox(height: cardGap),
                 _ResultCard(
@@ -1289,7 +1286,7 @@ class _CompactNumberField extends StatelessWidget {
             hintText: hintText,
             contentPadding: const EdgeInsets.symmetric(
               horizontal: 8,
-              vertical: 10,
+              vertical: 12,
             ),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
           ),
@@ -1299,58 +1296,202 @@ class _CompactNumberField extends StatelessWidget {
   }
 }
 
-class _BaseCard extends StatelessWidget {
-  const _BaseCard({
+/// Числовое поле с постоянной подписью: подпись остаётся видимой при вводе.
+class _LabeledNumberField extends StatelessWidget {
+  const _LabeledNumberField({
     required this.controller,
-    required this.rating,
-    required this.hasOverride,
     required this.onChanged,
-    required this.onReset,
+    required this.labelText,
+    required this.semanticsLabel,
+    required this.decimal,
+    required this.maxLength,
   });
 
   final TextEditingController controller;
-  final RatingBreakdown? rating;
-  final bool hasOverride;
   final ValueChanged<String> onChanged;
-  final VoidCallback onReset;
+  final String labelText;
+  final String semanticsLabel;
+  final bool decimal;
+  final int maxLength;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final points = rating?.base100;
+    return Semantics(
+      label: semanticsLabel,
+      child: TextField(
+        controller: controller,
+        keyboardType: decimal
+            ? const TextInputType.numberWithOptions(decimal: true)
+            : TextInputType.number,
+        inputFormatters: [
+          FilteringTextInputFormatter.allow(
+            RegExp(decimal ? r'[0-9,\.]' : r'[0-9]'),
+          ),
+        ],
+        maxLength: maxLength,
+        buildCounter: (
+          _, {
+          required currentLength,
+          required isFocused,
+          maxLength,
+        }) => null,
+        maxLines: 1,
+        onChanged: onChanged,
+        style: theme.textTheme.titleMedium?.copyWith(
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+        decoration: InputDecoration(
+          labelText: labelText,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 12,
+          ),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+    );
+  }
+}
+
+class _InlineBadge extends StatelessWidget {
+  const _InlineBadge({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.primaryContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        text,
+        style: theme.textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w700,
+          color: theme.colorScheme.onPrimaryContainer,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+}
+
+class _SemesterCard extends StatelessWidget {
+  const _SemesterCard({
+    required this.controller,
+    required this.bonus,
+    required this.penalty,
+    required this.rating,
+    required this.hasOverride,
+    required this.onChanged,
+    required this.onReset,
+    required this.onBonusChanged,
+    required this.onPenaltyChanged,
+  });
+
+  final TextEditingController controller;
+  final TextEditingController bonus;
+  final TextEditingController penalty;
+  final RatingBreakdown? rating;
+  final bool hasOverride;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onReset;
+  final ValueChanged<String> onBonusChanged;
+  final ValueChanged<String> onPenaltyChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final r = rating;
+    final points = r?.base100;
+    final finalPoints = r?.final100H;
 
     return _SectionCard(
-      title: 'Среднее по 5-балльной',
-      child: Row(
-        children: [
-          _CompactNumberField(
-            controller: controller,
-            onChanged: onChanged,
-            hintText: '4,00',
-            semanticsLabel: 'Средний балл по 5-балльной шкале',
-            decimal: true,
-            maxLength: 5,
-          ),
-          if (hasOverride)
-            IconButton(
+      title: 'Среднее за семестр',
+      trailing: hasOverride
+          ? IconButton(
               onPressed: onReset,
               icon: const Icon(Icons.restart_alt),
               tooltip: 'Сбросить к расчётному',
-            ),
-          const Spacer(),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primaryContainer,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Text(
-              points == null ? '—' : '→ $points',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: theme.colorScheme.onPrimaryContainer,
-                fontFeatures: const [FontFeature.tabularFigures()],
+              visualDensity: VisualDensity.compact,
+            )
+          : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _LabeledNumberField(
+                  controller: controller,
+                  onChanged: onChanged,
+                  labelText: 'Средний балл (из 5)',
+                  semanticsLabel: 'Средний балл по 5-балльной шкале',
+                  decimal: true,
+                  maxLength: 5,
+                ),
               ),
+              const SizedBox(width: 12),
+              _InlineBadge(text: points == null ? '—' : '→ $points'),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _LabeledNumberField(
+                  controller: bonus,
+                  onChanged: onBonusChanged,
+                  labelText: 'Бонус',
+                  semanticsLabel: 'Бонус, баллов',
+                  decimal: false,
+                  maxLength: 4,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _LabeledNumberField(
+                  controller: penalty,
+                  onChanged: onPenaltyChanged,
+                  labelText: 'Штраф',
+                  semanticsLabel: 'Штраф, баллов',
+                  decimal: false,
+                  maxLength: 4,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest.withValues(
+                alpha: 0.45,
+              ),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Итог, баллы',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                Text(
+                  finalPoints == null ? '—' : formatHundredths(finalPoints),
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -1379,137 +1520,82 @@ class _CreditCard extends StatelessWidget {
     final theme = Theme.of(context);
     final state = rating?.creditState ?? CreditState.empty;
     final isFailed = state == CreditState.failed;
+    final messages = <Widget>[
+      if (isFailed)
+        Text(
+          'Зачёт не сдан. В расчёте не учитывается.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.error,
+          ),
+        ),
+      if (state == CreditState.passed && hasNb)
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.errorContainer,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.warning_amber_rounded,
+                size: 20,
+                color: theme.colorScheme.onErrorContainer,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Есть Нб: незакрытые пропуски.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onErrorContainer,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+    ];
 
     return _SectionCard(
       title: 'Зачёт',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              _CompactNumberField(
-                controller: controller,
-                onChanged: onChanged,
-                hintText: 'из 100',
-                semanticsLabel: 'Балл зачёта по 100-балльной шкале',
-                decimal: false,
-                maxLength: 3,
-              ),
-              if (state == CreditState.passed) ...[
-                const SizedBox(width: 8),
-                IconButton(
-                  onPressed: () {
-                    ScaffoldMessenger.of(context)
-                      ..hideCurrentSnackBar()
-                      ..showSnackBar(
-                        SnackBar(content: Text('Порог сдачи: $threshold')),
-                      );
-                  },
-                  icon: Icon(
-                    Icons.check_circle,
-                    color: theme.colorScheme.primary,
-                  ),
-                  tooltip: 'Зачёт сдан',
-                ),
-              ],
-              if (isFailed) ...[
-                const SizedBox(width: 8),
-                Icon(
-                  Icons.error_outline,
-                  size: 20,
-                  color: theme.colorScheme.error,
-                ),
-              ],
-            ],
+          _CompactNumberField(
+            controller: controller,
+            onChanged: onChanged,
+            hintText: 'из 100',
+            semanticsLabel: 'Балл зачёта по 100-балльной шкале',
+            decimal: false,
+            maxLength: 3,
           ),
-          if (isFailed)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                'Зачёт не сдан. В расчёте не учитывается.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.error,
-                ),
-              ),
-            ),
-          if (state == CreditState.passed && hasNb)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.errorContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      Icons.warning_amber_rounded,
-                      size: 20,
-                      color: theme.colorScheme.onErrorContainer,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Есть Нб: незакрытые пропуски.',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onErrorContainer,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _BonusCard extends StatelessWidget {
-  const _BonusCard({
-    required this.bonus,
-    required this.penalty,
-    required this.onBonusChanged,
-    required this.onPenaltyChanged,
-  });
-
-  final TextEditingController bonus;
-  final TextEditingController penalty;
-  final ValueChanged<String> onBonusChanged;
-  final ValueChanged<String> onPenaltyChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: bonus,
-                keyboardType: TextInputType.number,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                onChanged: onBonusChanged,
-                decoration: const InputDecoration(labelText: 'Бонус, баллов'),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: TextField(
-                controller: penalty,
-                keyboardType: TextInputType.number,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                onChanged: onPenaltyChanged,
-                decoration: const InputDecoration(labelText: 'Штраф, баллов'),
-              ),
+          if (state == CreditState.passed) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              onPressed: () {
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(
+                    SnackBar(content: Text('Порог сдачи: $threshold')),
+                  );
+              },
+              icon: Icon(Icons.check_circle, color: theme.colorScheme.primary),
+              tooltip: 'Зачёт сдан',
             ),
           ],
-        ),
+          if (isFailed) ...[
+            const SizedBox(width: 4),
+            Icon(Icons.error_outline, size: 20, color: theme.colorScheme.error),
+          ],
+        ],
       ),
+      child: messages.isEmpty
+          ? null
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: messages,
+            ),
     );
   }
 }

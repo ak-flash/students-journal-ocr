@@ -393,6 +393,23 @@ class _StudentScreenState extends State<StudentScreen> {
     final current = _current;
     final rating = _rating;
 
+    final groupParts = <String>[];
+    if (group != null) {
+      final number = group.number.trim();
+      groupParts.add(number.isEmpty ? 'Без номера' : '$number гр.');
+      groupParts.add('${group.course} курс');
+      final faculty = group.faculty.trim().isNotEmpty
+          ? group.faculty.trim()
+          : (student?.faculty.trim() ?? '');
+      if (faculty.isNotEmpty) groupParts.add(faculty);
+    } else {
+      final number = student?.group.trim() ?? '';
+      if (number.isNotEmpty) groupParts.add('$number гр.');
+      final faculty = student?.faculty.trim() ?? '';
+      if (faculty.isNotEmpty) groupParts.add(faculty);
+    }
+    final groupInfo = groupParts.isEmpty ? null : groupParts.join(' · ');
+
     return Scaffold(
       appBar: AppBar(
         title: Text(student?.displayName ?? 'Студент'),
@@ -417,36 +434,25 @@ class _StudentScreenState extends State<StudentScreen> {
                 if (group != null ||
                     (student?.group ?? '').isNotEmpty ||
                     (student?.faculty ?? '').isNotEmpty ||
-                    (student?.journalNumber ?? '').isNotEmpty ||
-                    current.updatedAt != null)
+                    (student?.journalNumber ?? '').isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: cardGap),
                     child: Wrap(
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        if (group != null)
-                          Chip(label: Text('Группа ${group.title}')),
-                        if (group != null && group.faculty.trim().isNotEmpty)
-                          Chip(label: Text(group.faculty)),
-                        if (group != null)
-                          Chip(label: Text('${group.course} курс')),
-                        if (group == null && (student?.group ?? '').isNotEmpty)
-                          Chip(label: Text(student!.group)),
-                        if (group == null &&
-                            (student?.faculty ?? '').isNotEmpty)
-                          Chip(label: Text(student!.faculty)),
+                        if (groupInfo != null)
+                          Chip(
+                            label: Text(
+                              groupInfo,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
                         if ((student?.journalNumber ?? '').isNotEmpty)
                           Chip(
                             label: Text(
                               '№ в журнале: ${student!.journalNumber.trim()}',
-                            ),
-                          ),
-                        if (current.updatedAt != null)
-                          Chip(
-                            avatar: const Icon(Icons.schedule, size: 16),
-                            label: Text(
-                              formatDateTime(current.updatedAt!),
                             ),
                           ),
                       ],
@@ -819,20 +825,22 @@ class _TapCountSheetState extends State<_TapCountSheet> {
               ),
             ),
           const SizedBox(height: 2),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.spaceBetween,
+          Row(
             children: [
-              OutlinedButton.icon(
-                onPressed: _history.isEmpty ? null : _undo,
-                icon: const Icon(Icons.undo),
-                label: const Text('Отменить'),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _history.isEmpty ? null : _undo,
+                  icon: const Icon(Icons.undo),
+                  label: const Text('Отменить'),
+                ),
               ),
-              TextButton.icon(
-                onPressed: _reset,
-                icon: const Icon(Icons.restart_alt),
-                label: const Text('Сбросить счётчики'),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextButton.icon(
+                  onPressed: _reset,
+                  icon: const Icon(Icons.restart_alt),
+                  label: const Text('Сбросить'),
+                ),
               ),
             ],
           ),
@@ -1612,8 +1620,24 @@ class _ResultCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 _ResultRow(
-                  label: 'Среднее за занятия',
-                  value: _avgGrade(value),
+                  label: 'Рейтинг за занятия',
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _AvgInfo(
+                        valueH: value.avgRegularH,
+                        explanation: 'Среднее по обычным занятиям',
+                      ),
+                      const SizedBox(width: 8),
+                      _AvgInfo(
+                        valueH: value.avgFinalH,
+                        explanation: 'Среднее по итоговым занятиям',
+                        color: value.hasFailedFinal
+                            ? theme.colorScheme.error
+                            : null,
+                      ),
+                    ],
+                  ),
                 ),
                 _ResultRow(
                   label: 'Среднее по 5-балльной',
@@ -1697,17 +1721,6 @@ class _ResultCard extends StatelessWidget {
               ],
             ),
     );
-  }
-
-  String _avgGrade(RatingBreakdown value) {
-    final parts = <String>[];
-    if (value.avgRegularH != null) {
-      parts.add(formatHundredths(value.avgRegularH!));
-    }
-    if (value.avgFinalH != null) {
-      parts.add('итоговые ${formatHundredths(value.avgFinalH!)}');
-    }
-    return parts.isEmpty ? '—' : parts.join(' · ');
   }
 
   String _creditValue(RatingBreakdown value) {
@@ -1919,11 +1932,17 @@ class _SectionCard extends StatelessWidget {
 }
 
 class _ResultRow extends StatelessWidget {
-  const _ResultRow({required this.label, required this.value, this.valueColor});
+  const _ResultRow({
+    required this.label,
+    this.value,
+    this.valueColor,
+    this.trailing,
+  }) : assert(value != null || trailing != null);
 
   final String label;
-  final String value;
+  final String? value;
   final Color? valueColor;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -1940,15 +1959,54 @@ class _ResultRow extends StatelessWidget {
               ),
             ),
           ),
-          Text(
-            value,
-            style: theme.textTheme.bodyLarge?.copyWith(
-              color: valueColor,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
+          trailing ??
+              Text(
+                value!,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: valueColor,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
         ],
       ),
+    );
+  }
+}
+
+class _AvgInfo extends StatelessWidget {
+  const _AvgInfo({required this.valueH, required this.explanation, this.color});
+
+  final int? valueH;
+  final String explanation;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          valueH == null ? '—' : formatHundredths(valueH!),
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: color,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        const SizedBox(width: 2),
+        IconButton(
+          onPressed: () {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(SnackBar(content: Text(explanation)));
+          },
+          icon: const Icon(Icons.info_outline, size: 18),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          visualDensity: VisualDensity.compact,
+          tooltip: explanation,
+        ),
+      ],
     );
   }
 }

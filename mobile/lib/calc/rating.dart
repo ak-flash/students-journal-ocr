@@ -23,6 +23,7 @@ class RatingBreakdown {
     required this.bonusH,
     required this.penaltyH,
     required this.final100H,
+    required this.hasFailedFinal,
   });
 
   final int? avgRegularH;
@@ -43,6 +44,9 @@ class RatingBreakdown {
   final int bonusH;
   final int penaltyH;
   final int? final100H;
+
+  /// Есть ли среди итоговых оценок двойки.
+  final bool hasFailedFinal;
 
   bool get hasRegular => avgRegularH != null;
   bool get hasFinal => avgFinalH != null;
@@ -134,6 +138,7 @@ RatingBreakdown calculateRating({
     bonusH: bonusH,
     penaltyH: penaltyH,
     final100H: final100H,
+    hasFailedFinal: fin2 > 0,
   );
 }
 

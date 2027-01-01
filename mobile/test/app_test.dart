@@ -198,9 +198,10 @@ void main() {
 
     // Группа появилась и сразу развёрнута.
     expect(find.text('101'), findsOneWidget);
-    expect(find.byTooltip('Студентов: 0'), findsOneWidget);
 
     await tester.tap(find.text('Добавить студента').first);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('ФИО'));
     await tester.pump(const Duration(milliseconds: 500));
     final nameField = find
         .descendant(
@@ -219,7 +220,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Иванов Иван'), findsOneWidget);
-    expect(find.byTooltip('Студентов: 1'), findsOneWidget);
     final savedStudent = (await repository.listStudents()).single;
     expect(savedStudent.groupId, isNotNull);
     expect(savedStudent.group, '101');
@@ -323,8 +323,8 @@ void main() {
     await tester.pumpWidget(StudentRatingApp(repository: repository));
     await tester.pumpAndSettle();
 
-    // В группе есть студент с Нб — группа подсвечена счётчиком.
-    expect(find.text('Нб: 1'), findsOneWidget);
+    // В карточке группы количество Нб не показывается.
+    expect(find.text('Нб: 1'), findsNothing);
 
     // По умолчанию — по ФИО.
     expect(

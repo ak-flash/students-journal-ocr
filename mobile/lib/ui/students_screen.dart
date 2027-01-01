@@ -127,7 +127,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
         _GroupSectionData(
           group: group,
           students: sortStudentStats(filtered, _sort),
-          totalCount: all.length,
           nbCount: all.where((row) => row.hasNb).length,
           expanded: expanded,
         ),
@@ -142,7 +141,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
         _GroupSectionData(
           group: null,
           students: sortStudentStats(visibleLoose, _sort),
-          totalCount: visibleLoose.length,
           nbCount: visibleLoose.where((row) => row.hasNb).length,
           expanded: true,
         ),
@@ -443,7 +441,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
                               _GroupCard(
                                 group: section.group,
                                 students: section.students,
-                                totalCount: section.totalCount,
                                 nbCount: section.nbCount,
                                 expanded: section.expanded,
                                 onToggle: () => _toggleGroup(section.group?.id),
@@ -488,14 +485,12 @@ class _GroupSectionData {
   const _GroupSectionData({
     required this.group,
     required this.students,
-    required this.totalCount,
     required this.nbCount,
     required this.expanded,
   });
 
   final StudyGroup? group;
   final List<StudentStats> students;
-  final int totalCount;
   final int nbCount;
   final bool expanded;
 }
@@ -504,7 +499,6 @@ class _GroupCard extends StatelessWidget {
   const _GroupCard({
     required this.group,
     required this.students,
-    required this.totalCount,
     required this.nbCount,
     required this.expanded,
     required this.onToggle,
@@ -520,7 +514,6 @@ class _GroupCard extends StatelessWidget {
 
   final StudyGroup? group;
   final List<StudentStats> students;
-  final int totalCount;
   final int nbCount;
   final bool expanded;
   final VoidCallback onToggle;
@@ -560,43 +553,11 @@ class _GroupCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                title,
-                                style: theme.textTheme.titleMedium,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Tooltip(
-                              message: 'Студентов: $totalCount',
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: theme.colorScheme.secondaryContainer,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  '$totalCount',
-                                  style: theme.textTheme.labelMedium?.copyWith(
-                                    color:
-                                        theme.colorScheme.onSecondaryContainer,
-                                    fontWeight: FontWeight.w700,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
+                        Text(
+                          title,
+                          style: theme.textTheme.titleMedium,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -606,27 +567,6 @@ class _GroupCard extends StatelessWidget {
                           ),
                           maxLines: 2,
                         ),
-                        if (hasNb) ...[
-                          const SizedBox(height: 4),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.warning_amber_rounded,
-                                size: 16,
-                                color: theme.colorScheme.error,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'Нб: $nbCount',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.error,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
                       ],
                     ),
                   ),
@@ -912,7 +852,7 @@ class _StudentDialogState extends State<_StudentDialog> {
   static const _maxJournalNumber = 20;
 
   final _name = TextEditingController();
-  bool _useName = true;
+  bool _useName = false;
   late int _journalNumber = widget.initialJournalNumber;
 
   @override

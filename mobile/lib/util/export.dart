@@ -76,6 +76,13 @@ String buildStudentListCsv(List<Student> students) {
   return buffer.toString();
 }
 
+Future<void> shareGroupSummaryCsv(StudyGroup group, List<StudentStats> rows) =>
+    shareTextFile(
+      text: '\uFEFF${buildSummaryCsv(rows)}',
+      fileName: 'group_${safeFileName(group.title)}_summary.csv',
+      subject: 'Сводка группы ${group.title}',
+    );
+
 /// Поделиться текстовым файлом (CSV и т.п.) через системное меню.
 Future<void> shareTextFile({
   required String text,

@@ -54,8 +54,10 @@ void main() {
     });
 
     test('нет оценок — нет расчёта', () {
-      final r = calculateRating();
+      final r = calculateRating(bonusH: 500, credit: 80);
       expect(r.base5H, isNull);
+      expect(r.semesterTotalH, isNull);
+      expect(r.semesterCount, 0);
       expect(r.rating100H, isNull);
       expect(r.final100H, isNull);
     });
@@ -110,9 +112,17 @@ void main() {
     });
 
     test('без оценок текущего семестра, но с прошлыми', () {
-      final r = calculateRating(previousFinalHs: [8000], credit: 70);
+      final r = calculateRating(
+        previousFinalHs: [8000],
+        credit: 70,
+        bonusH: 500,
+        penaltyH: 100,
+      );
+      expect(r.semesterTotalH, isNull);
+      expect(r.semesterCount, 1);
       expect(r.avgSemestersH, 8000);
       expect(r.rating100H, 7500);
+      expect(r.final100H, 7500);
     });
   });
 
@@ -137,16 +147,57 @@ void main() {
   });
 
   group('Бонусы, штрафы и итог', () {
-    test('бонус и штраф', () {
+    test('86 + 15 − 12 = 89 за семестр, с зачётом 80 получается 84,50', () {
       final r = calculateRating(
         reg4: 2,
         reg5: 1,
-        fin5: 2,
-        credit: 70,
-        bonusH: 500,
-        penaltyH: 200,
+        credit: 80,
+        bonusH: 1500,
+        penaltyH: 1200,
       );
-      expect(r.final100H, 8500);
+      expect(r.base100, 86);
+      expect(r.semesterTotalH, 8900);
+      expect(r.semesterTotalLimited, isFalse);
+      expect(r.avgSemestersH, 8900);
+      expect(r.final100H, 8450);
+    });
+
+    test('бонус и штраф входят только в итог текущего семестра', () {
+      final r = calculateRating(
+        baseOverrideH: 433,
+        bonusH: 1500,
+        penaltyH: 1200,
+        previousFinalHs: [8001],
+        credit: 80,
+      );
+      expect(r.semesterTotalH, 8900);
+      expect(r.semesterCount, 2);
+      expect(r.avgSemestersH, 8451);
+      expect(r.final100H, 8226);
+    });
+
+    test('дробные баллы сохраняются, несданный зачёт не учитывается', () {
+      final r = calculateRating(reg4: 1, bonusH: 250, penaltyH: 75, credit: 60);
+      expect(r.semesterTotalH, 7775);
+      expect(r.final100H, 7775);
+    });
+
+    test('границы 0 и 100 действуют до усреднения семестров и зачёта', () {
+      final upper = calculateRating(
+        reg5: 1,
+        bonusH: 500,
+        previousFinalHs: [8000],
+        credit: 70,
+      );
+      expect(upper.semesterTotalH, 10000);
+      expect(upper.semesterTotalLimited, isTrue);
+      expect(upper.avgSemestersH, 9000);
+      expect(upper.final100H, 8000);
+
+      final lower = calculateRating(reg2: 1, penaltyH: 2000, credit: 70);
+      expect(lower.semesterTotalH, 0);
+      expect(lower.semesterTotalLimited, isTrue);
+      expect(lower.final100H, 3500);
     });
 
     test('нижняя граница 0', () {

@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../data/repository.dart';
@@ -10,29 +8,22 @@ import '../util/format.dart';
 import 'student_screen.dart';
 import 'theme.dart';
 
-class SummaryScreen extends StatefulWidget {
-  const SummaryScreen({super.key, required this.repository, this.groupId});
+class GroupSummaryScreen extends StatefulWidget {
+  const GroupSummaryScreen({
+    super.key,
+    required this.repository,
+    required this.group,
+  });
 
   final Repository repository;
-
-  /// Если задан — сводка и CSV только по одной группе.
-  final int? groupId;
+  final StudyGroup group;
 
   @override
-  State<SummaryScreen> createState() => _SummaryScreenState();
+  State<GroupSummaryScreen> createState() => _GroupSummaryScreenState();
 }
 
-class _SummarySection {
-  const _SummarySection({required this.group, required this.rows});
-
-  final StudyGroup? group;
-  final List<StudentStats> rows;
-}
-
-class _SummaryScreenState extends State<SummaryScreen> {
+class _GroupSummaryScreenState extends State<GroupSummaryScreen> {
   List<StudentStats> _rows = const [];
-  List<StudyGroup> _groups = const [];
-  StudyGroup? _group;
   bool _loading = true;
   StudentSort _sort = StudentSort.name;
   bool _exporting = false;
@@ -44,79 +35,21 @@ class _SummaryScreenState extends State<SummaryScreen> {
   }
 
   Future<void> _load() async {
-    final groups = await widget.repository.listGroups();
-    final groupId = widget.groupId;
-    final group = groupId == null
-        ? null
-        : await widget.repository.getGroup(groupId);
-    final rows = await loadStudentStats(widget.repository, groupId: groupId);
+    final rows = await loadStudentStats(
+      widget.repository,
+      groupId: widget.group.id!,
+    );
     if (!mounted) return;
     setState(() {
-      _groups = groups;
-      _group = group;
       _rows = rows;
       _loading = false;
     });
   }
 
-  List<_SummarySection> get _sections {
-    if (widget.groupId != null) {
-      return [
-        _SummarySection(group: _group, rows: sortStudentStats(_rows, _sort)),
-      ];
-    }
-    final byGroup = <int, List<StudentStats>>{};
-    final loose = <StudentStats>[];
-    final groupIds = _groups.map((group) => group.id).toSet();
-    for (final row in _rows) {
-      final groupId = row.student.groupId;
-      if (groupId != null && groupIds.contains(groupId)) {
-        byGroup.putIfAbsent(groupId, () => []).add(row);
-      } else {
-        loose.add(row);
-      }
-    }
-    final sections = <_SummarySection>[];
-    for (final group in _groups) {
-      final rows = byGroup[group.id] ?? const <StudentStats>[];
-      if (rows.isEmpty) continue;
-      sections.add(
-        _SummarySection(group: group, rows: sortStudentStats(rows, _sort)),
-      );
-    }
-    if (loose.isNotEmpty) {
-      sections.add(
-        _SummarySection(group: null, rows: sortStudentStats(loose, _sort)),
-      );
-    }
-    return sections;
-  }
-
   Future<void> _exportCsv() async {
-    final rows = [for (final section in _sections) ...section.rows];
-    final fileName = widget.groupId == null
-        ? 'student_rating.csv'
-        : 'group_${safeFileName(_group?.title ?? '${widget.groupId}')}'
-              '_summary.csv';
-    final subject = _group == null
-        ? 'Рейтинг студентов'
-        : 'Сводка группы ${_group!.title}';
-    await _shareText('\uFEFF${buildSummaryCsv(rows)}', fileName, subject);
-  }
-
-  Future<void> _exportJson() async {
-    final data = await widget.repository.exportData();
-    await _shareText(
-      const JsonEncoder.withIndent('  ').convert(data),
-      'student_rating_backup.json',
-      'Рейтинг студентов',
-    );
-  }
-
-  Future<void> _shareText(String text, String fileName, String subject) async {
     setState(() => _exporting = true);
     try {
-      await shareTextFile(text: text, fileName: fileName, subject: subject);
+      await shareGroupSummaryCsv(widget.group, sortStudentStats(_rows, _sort));
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -132,10 +65,10 @@ class _SummaryScreenState extends State<SummaryScreen> {
     await _load();
   }
 
-  Widget _buildSectionHeader(BuildContext context, _SummarySection section) {
+  Widget _buildGroupHeader(BuildContext context) {
     final theme = Theme.of(context);
-    final group = section.group;
-    final nbCount = section.rows.where((row) => row.hasNb).length;
+    final group = widget.group;
+    final nbCount = _rows.where((row) => row.hasNb).length;
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
       child: Row(
@@ -146,21 +79,20 @@ class _SummaryScreenState extends State<SummaryScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  group?.title ?? 'Без группы',
+                  group.title,
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                if (group != null)
-                  Text(
-                    group.subtitle,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
+                Text(
+                  group.subtitle,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
+                ),
                 const SizedBox(height: 2),
                 Text(
-                  'Студентов: ${section.rows.length}',
+                  'Студентов: ${_rows.length}',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.primary,
                     fontWeight: FontWeight.w600,
@@ -296,14 +228,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final sections = _sections;
-    final showHeaders = _groups.isNotEmpty || _group != null;
-    final title = _group == null ? 'Сводка' : 'Сводка · ${_group!.title}';
-    final groupOnly = widget.groupId != null;
-
     return Scaffold(
       appBar: AppBar(
-        title: Text(title),
+        title: Text('Сводка · ${widget.group.title}'),
         actions: [
           PopupMenuButton<StudentSort>(
             icon: const Icon(Icons.sort),
@@ -323,7 +250,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
             ],
           ),
           PopupMenuButton<String>(
-            enabled: !_exporting,
+            enabled: !_loading && !_exporting,
             icon: _exporting
                 ? const SizedBox(
                     width: 20,
@@ -332,17 +259,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   )
                 : const Icon(Icons.ios_share),
             tooltip: 'Экспорт',
-            onSelected: (value) {
-              if (value == 'csv') _exportCsv();
-              if (value == 'json') _exportJson();
-            },
-            itemBuilder: (context) => [
-              PopupMenuItem(
-                value: 'csv',
-                child: Text(groupOnly ? 'Экспорт CSV группы' : 'Экспорт CSV'),
-              ),
-              if (!groupOnly)
-                const PopupMenuItem(value: 'json', child: Text('Экспорт JSON')),
+            onSelected: (_) => _exportCsv(),
+            itemBuilder: (context) => const [
+              PopupMenuItem(value: 'csv', child: Text('Экспорт CSV группы')),
             ],
           ),
         ],
@@ -370,16 +289,11 @@ class _SummaryScreenState extends State<SummaryScreen> {
                 32,
               ),
               children: [
-                for (final section in sections) ...[
-                  if (showHeaders) ...[
-                    _buildSectionHeader(context, section),
-                    const SizedBox(height: cardGap),
-                  ],
-                  for (final row in section.rows) ...[
-                    _buildRowCard(context, row),
-                    const SizedBox(height: cardGap),
-                  ],
-                  if (showHeaders) const SizedBox(height: 8),
+                _buildGroupHeader(context),
+                const SizedBox(height: cardGap),
+                for (final row in sortStudentStats(_rows, _sort)) ...[
+                  _buildRowCard(context, row),
+                  const SizedBox(height: cardGap),
                 ],
               ],
             ),

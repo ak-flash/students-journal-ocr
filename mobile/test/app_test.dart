@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:student_rating/ui/app.dart';
-import 'package:student_rating/ui/summary_screen.dart';
+import 'package:student_rating/ui/group_summary_screen.dart';
 
 import 'support/fake_repository.dart';
 
@@ -48,11 +48,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('85,00'), findsWidgets);
 
-    // Бонус +5.
+    // Бонус +5: за семестр по-прежнему максимум 100, с зачётом — 85.
     final bonusField = find.widgetWithText(TextField, 'Бонус');
     await tester.enterText(bonusField, '5');
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('90,00'), findsWidgets);
+    expect(find.text('100 (100 + 5)'), findsOneWidget);
+    expect(find.text('85,00'), findsOneWidget);
 
     // Прошлый семестр с итогом 80.
     await tester.tap(find.text('Добавить'));
@@ -67,7 +68,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.text('Общий рейтинг'), findsOneWidget);
-    expect(find.text('85,00'), findsWidgets);
+    // (100 + 80) / 2 = 90 за два семестра, (90 + 70) / 2 = 80 с зачётом.
+    expect(find.text('90,00'), findsOneWidget);
+    expect(find.text('80,00'), findsNWidgets(2));
+    expect(
+      tester.getCenter(find.text('100 (100 + 5)')).dy,
+      lessThan(tester.getCenter(find.text('Среднее 2 семестров')).dy),
+    );
 
     final saved = await repository.currentSemester(student.id!);
     expect(saved!.credit, 70);
@@ -89,7 +96,9 @@ void main() {
       group: '202',
     );
     final current = await repository.currentSemester(student.id!);
-    await repository.saveCurrentSemester(current!.copyWith(credit: 80));
+    await repository.saveCurrentSemester(
+      current!.copyWith(reg4: 1, credit: 80),
+    );
 
     await tester.pumpWidget(StudentRatingApp(repository: repository));
     await tester.pumpAndSettle();
@@ -100,6 +109,21 @@ void main() {
     expect(find.byTooltip('Зачёт сдан'), findsOneWidget);
     expect(find.text('Есть Нб'), findsOneWidget);
     expect(find.textContaining('Есть Нб: незакрытые пропуски'), findsNothing);
+    final score = find.text('78,00');
+    final grade = find.text('4\nхор с недочётами');
+    final badge = find
+        .ancestor(of: score, matching: find.byType(Container))
+        .first;
+    expect(
+      tester.getRect(grade).height,
+      lessThanOrEqualTo(tester.getRect(badge).height),
+    );
+    expect(tester.getTopLeft(grade).dx - tester.getTopRight(badge).dx, 24);
+    final scoreLeft = tester.getTopLeft(score).dx;
+    expect(
+      scoreLeft - tester.getTopLeft(find.text('Расчёт')).dx,
+      inInclusiveRange(0, 24),
+    );
 
     // Включаем «Есть Нб» в карточке оценок.
     await tester.scrollUntilVisible(
@@ -112,6 +136,12 @@ void main() {
 
     // Предупреждение в карточке зачёта.
     expect(find.textContaining('Есть Нб: незакрытые пропуски'), findsOneWidget);
+    // Значок в «Расчёте» появляется справа и не сдвигает баллы.
+    expect(tester.getTopLeft(score).dx, scoreLeft);
+    expect(
+      tester.getTopLeft(find.byTooltip('Есть незакрытые пропуски')).dx,
+      greaterThan(tester.getTopRight(grade).dx),
+    );
 
     final saved = await repository.currentSemester(student.id!);
     expect(saved!.hasNb, isTrue);
@@ -135,7 +165,7 @@ void main() {
     final student = await repository.createStudent(name: 'Сидоров');
     await repository.saveCurrentSemester(
       (await repository.currentSemester(student.id!))!
-          .copyWith(reg5: 2, credit: 80),
+          .copyWith(reg4: 2, reg5: 1, credit: 80),
     );
 
     await tester.pumpWidget(StudentRatingApp(repository: repository));
@@ -158,9 +188,49 @@ void main() {
       tester.getSize(allFields.at(2)).width,
     );
     expect(tester.getSize(allFields.at(1)).width, greaterThan(120));
+
+    // Крупный шрифт только у среднего и зачёта, бонус и штраф — как раньше.
+    double fontSize(int i) =>
+        tester.widget<TextField>(allFields.at(i)).style!.fontSize!;
+    expect(fontSize(0), 22);
+    expect(fontSize(3), 22);
+    expect(fontSize(1), 16);
+    expect(fontSize(2), 16);
     expect(find.text('Среднее за семестр'), findsOneWidget);
-    expect(find.text('Средний балл (из 5)'), findsOneWidget);
-    expect(find.text('Итог, баллы'), findsOneWidget);
+    expect(find.text('По 5-ти бальной'), findsOneWidget);
+    // Без бонуса и штрафа итоговая строка не нужна.
+    expect(find.text('Итог, баллы'), findsNothing);
+
+    // Баллы крупнее среднего, а плашка и поле одинаковой высоты.
+    final semesterCard = find.ancestor(
+      of: find.text('По 5-ти бальной'),
+      matching: find.byType(Card),
+    );
+    final pointsText = find.descendant(
+      of: semesterCard,
+      matching: find.text('86'),
+    );
+    // Без бонуса и штрафа в карточке только плашка среднего;
+    // зачёт учитывается лишь в общем рейтинге.
+    expect(pointsText, findsOneWidget);
+    expect(find.text('83,00'), findsOneWidget);
+    final resultCard = find.widgetWithText(Card, 'Расчёт');
+    expect(find.text('Итого за семестр'), findsNothing);
+    expect(
+      find.descendant(of: semesterCard, matching: find.textContaining('→')),
+      findsNothing,
+    );
+    final averageRect = tester.getRect(allFields.at(0));
+    final ratingBadge = find
+        .ancestor(of: pointsText, matching: find.byType(Container))
+        .first;
+    expect(averageRect.width, greaterThan(180));
+    expect(tester.getSize(ratingBadge).height, averageRect.height);
+    expect(
+      tester.widget<Text>(pointsText).style!.fontSize,
+      greaterThan(fontSize(0)),
+    );
+    expect(tester.getCenter(pointsText).dy, closeTo(averageRect.center.dy, 1));
     expect(find.text('0 или больше'), findsNothing);
 
     final bonusField = find.widgetWithText(TextField, 'Бонус');
@@ -170,15 +240,82 @@ void main() {
     expect(find.byTooltip('Проверьте значение'), findsNothing);
     expect(find.text('+15'), findsOneWidget);
     expect(find.text('−12'), findsNothing);
+    expect(find.text('Итого за семестр'), findsOneWidget);
+    expect(find.text('100 (86 + 15)'), findsOneWidget);
+    expect(find.text('Максимум за семестр — 100 баллов.'), findsOneWidget);
+    expect(find.text('90,00'), findsOneWidget);
 
     await tester.enterText(penaltyField, '12');
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('+15'), findsOneWidget);
     expect(find.text('−12'), findsOneWidget);
 
+    // В обоих блоках итог один и тот же, лимит больше не применяется.
+    expect(find.text('Максимум за семестр — 100 баллов.'), findsNothing);
+    expect(find.text('Итог, баллы'), findsOneWidget);
+    expect(
+      find.descendant(of: semesterCard, matching: find.text('89')),
+      findsOneWidget,
+    );
+    final semesterResult = find.text('89 (86 + 15 − 12)');
+    expect(semesterResult, findsOneWidget);
+    expect(
+      tester.getTopLeft(semesterResult).dx,
+      greaterThan(tester.getTopRight(find.text('Итого за семестр')).dx),
+    );
+    expect(
+      tester.getCenter(semesterResult).dy,
+      closeTo(tester.getCenter(find.text('Итого за семестр')).dy, 1),
+    );
+    // Крупные баллы и оценка — в одной строке без подписи.
+    expect(resultCard, findsOneWidget);
+    expect(
+      find.descendant(
+        of: resultCard,
+        matching: find.textContaining(RegExp('рейтинг', caseSensitive: false)),
+      ),
+      findsNothing,
+    );
+    final score = find.text('84,50');
+    final grade = find.text('4 хор');
+    expect(
+      tester.getRect(grade).center.dy,
+      closeTo(tester.getRect(score).center.dy, 1),
+    );
+    expect(tester.widget<Text>(score).style!.fontSize, 45);
+    final gradeSpan = tester.widget<Text>(grade).textSpan! as TextSpan;
+    expect(gradeSpan.children!.first.style!.fontSize, 36);
+
+    // Числа в столбце выровнены по левому краю.
+    final columnLeft = tester.getTopLeft(find.text('+15')).dx;
+    expect(tester.getTopLeft(semesterResult).dx, closeTo(columnLeft, 1));
+    for (final text in ['4,33', '4,33 → 86', '−12', '80']) {
+      final cell = find.descendant(of: resultCard, matching: find.text(text));
+      expect(tester.getTopLeft(cell).dx, closeTo(columnLeft, 1), reason: text);
+    }
+
     final saved = await repository.currentSemester(student.id!);
     expect(saved!.bonusH, 1500);
     expect(saved.penaltyH, 1200);
+
+    await tester.enterText(bonusField, '');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Итого за семестр'), findsOneWidget);
+    expect(find.text('74 (86 − 12)'), findsOneWidget);
+    expect(find.text('77,00'), findsOneWidget);
+
+    // Даже если бонус и штраф равны, оба входят в расчёт.
+    await tester.enterText(bonusField, '12');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Итого за семестр'), findsOneWidget);
+    expect(find.text('86 (86 + 12 − 12)'), findsOneWidget);
+
+    await tester.enterText(bonusField, '0');
+    await tester.enterText(penaltyField, '0');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Итого за семестр'), findsNothing);
+    expect(find.text('Итог, баллы'), findsNothing);
+    expect(find.text('83,00'), findsOneWidget);
   });
 
   testWidgets('группы: создание, студент в группе, дата заполнения', (
@@ -295,14 +432,28 @@ void main() {
     expect(find.text('№ 7'), findsOneWidget);
     await tester.tap(find.text('№ 7'));
     await tester.pumpAndSettle();
-    expect(find.text('№ в журнале: 7'), findsOneWidget);
+    expect(find.widgetWithText(AppBar, '№ 7'), findsOneWidget);
+    expect(find.widgetWithText(Chip, '101 гр. · 1 курс · № 7'), findsOneWidget);
 
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сводка'));
+    await tester.tap(find.byType(PopupMenuButton<String>).first);
     await tester.pumpAndSettle();
-    expect(find.text('101'), findsWidgets);
+    await tester.tap(find.text('Сводка группы'));
+    await tester.pumpAndSettle();
+    expect(find.text('Сводка · 101'), findsOneWidget);
     expect(find.text('№ 7'), findsOneWidget);
+  });
+
+  testWidgets('общий экспорт CSV и JSON доступен на экране студентов', (
+    tester,
+  ) async {
+    await tester.pumpWidget(StudentRatingApp(repository: FakeRepository()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Экспорт'));
+    await tester.pumpAndSettle();
+    expect(find.text('Все студенты (CSV)'), findsOneWidget);
+    expect(find.text('Резервная копия (JSON)'), findsOneWidget);
   });
 
   testWidgets('группы: Нб, сортировка по итогу, сводка группы из меню', (
@@ -372,6 +523,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Сводка · 101'), findsOneWidget);
     expect(find.text('Студентов: 2'), findsOneWidget);
+    await tester.tap(find.byTooltip('Экспорт'));
+    await tester.pumpAndSettle();
+    expect(find.text('Экспорт CSV группы'), findsOneWidget);
+    expect(find.text('Резервная копия (JSON)'), findsNothing);
   });
 
   testWidgets('сводка одной группы показывает только её студентов', (
@@ -390,7 +545,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        home: SummaryScreen(repository: repository, groupId: g1.id),
+        home: GroupSummaryScreen(repository: repository, group: g1),
       ),
     );
     await tester.pumpAndSettle();
@@ -450,6 +605,51 @@ void main() {
     expect(saved!.reg5, 1);
     expect(saved.fin3, 1);
   });
+
+  for (final resetFinal in [false, true]) {
+    final selected = resetFinal ? 'Итоговые' : 'Обычные';
+    final other = resetFinal ? 'Обычные' : 'Итоговые';
+    testWidgets('режим счёта: сброс только «$selected»', (tester) async {
+      tester.view.physicalSize = const Size(1000, 3200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final repository = FakeRepository();
+      final student = await repository.createStudent(name: 'Иванов Иван');
+      final current = (await repository.currentSemester(student.id!))!;
+      await repository.saveCurrentSemester(
+        current.copyWith(reg2: 1, reg3: 1, reg4: 1, fin2: 1, fin3: 1, fin4: 1),
+      );
+      await tester.pumpWidget(StudentRatingApp(repository: repository));
+      await tester.pumpAndSettle();
+
+      Future<void> tap(String label) async {
+        await tester.tap(find.text(label).last);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Иванов Иван');
+      await tap('Режим счёта');
+      await tap(other);
+      await tap('5');
+      await tap(selected);
+      await tap('5');
+      await tap('Сбросить');
+      expect(find.text('× 0'), findsNWidgets(4));
+      expect(find.text('Оценок: 4'), findsOneWidget);
+
+      await tap(other);
+      expect(find.text('× 1'), findsNWidgets(4));
+      await tap('Отменить');
+      expect(find.text('Оценок: 3'), findsOneWidget);
+
+      await tap('Готово');
+      final saved = (await repository.currentSemester(student.id!))!;
+      expect(saved.reg2, resetFinal ? 1 : 0);
+      expect(saved.fin2, resetFinal ? 0 : 1);
+    });
+  }
 
   testWidgets('группы: при большом числе все свёрнуты по умолчанию', (
     tester,

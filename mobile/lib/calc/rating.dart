@@ -6,7 +6,7 @@ enum CreditState { empty, failed, passed }
 
 /// Подробный расчёт студента за семестр.
 ///
-/// Все значения в сотых: 4,33 -> 433, 82,00 -> 8200.
+/// Значения с суффиксом H хранятся в сотых: 4,33 -> 433, 82,00 -> 8200.
 class RatingBreakdown {
   const RatingBreakdown({
     required this.avgRegularH,
@@ -14,6 +14,8 @@ class RatingBreakdown {
     required this.base5H,
     required this.snappedBase5H,
     required this.base100,
+    required this.semesterTotalH,
+    required this.semesterTotalLimited,
     required this.avgSemestersH,
     required this.semesterCount,
     required this.credit,
@@ -32,7 +34,13 @@ class RatingBreakdown {
   final int? snappedBase5H;
   final int? base100;
 
-  /// Среднее всех семестров (текущий base100 и прошлые итоги), в сотых.
+  /// Балл текущего семестра после бонуса и штрафа, до учёта зачёта.
+  final int? semesterTotalH;
+
+  /// Пришлось ограничить сумму баллов диапазоном от 0 до 100.
+  final bool semesterTotalLimited;
+
+  /// Среднее итогов текущего и прошлых семестров.
   final int? avgSemestersH;
 
   /// Сколько семестров учтено в среднем (включая текущий).
@@ -51,6 +59,7 @@ class RatingBreakdown {
   bool get hasRegular => avgRegularH != null;
   bool get hasFinal => avgFinalH != null;
   bool get hasAnyGrade => hasRegular || hasFinal;
+  bool get hasAdjustments => bonusH != 0 || penaltyH != 0;
   bool get hasData => final100H != null;
 
   /// Оценка по 5-балльной шкале для итога (ориентир из Таблицы 1).
@@ -106,16 +115,14 @@ RatingBreakdown calculateRating({
   final snappedBase5H = base5H == null ? null : snapBase5Up(base5H);
   final base100 = snappedBase5H == null ? null : scaleTable[snappedBase5H];
 
-  final semesterScores = <int>[
-    ...previousFinalHs,
-    if (base100 != null) base100 * 100,
-  ];
-  final avgSemestersH = semesterScores.isEmpty
+  // Бонус и штраф относятся только к текущему семестру. Прошлые
+  // семестры уже введены с учётом своих бонусов и штрафов.
+  final semesterSumH = base100 == null
       ? null
-      : ceilDiv(
-          semesterScores.fold<int>(0, (sum, value) => sum + value),
-          semesterScores.length,
-        );
+      : base100 * 100 + bonusH - penaltyH;
+  final semesterTotalH = semesterSumH?.clamp(0, 10000);
+  final semesterScores = <int>[...previousFinalHs, ?semesterTotalH];
+  final avgSemestersH = overallRatingHundredths(semesterScores);
 
   final creditState = credit == null
       ? CreditState.empty
@@ -128,18 +135,14 @@ RatingBreakdown calculateRating({
         : avgSemestersH;
   }
 
-  int? final100H;
-  if (rating100H != null) {
-    final raw = rating100H + bonusH - penaltyH;
-    final100H = raw.clamp(0, 10000);
-  }
-
   return RatingBreakdown(
     avgRegularH: avgRegularH,
     avgFinalH: avgFinalH,
     base5H: base5H,
     snappedBase5H: snappedBase5H,
     base100: base100,
+    semesterTotalH: semesterTotalH,
+    semesterTotalLimited: semesterTotalH != semesterSumH,
     avgSemestersH: avgSemestersH,
     semesterCount: semesterScores.length,
     credit: credit,
@@ -148,7 +151,7 @@ RatingBreakdown calculateRating({
     rating100H: rating100H,
     bonusH: bonusH,
     penaltyH: penaltyH,
-    final100H: final100H,
+    final100H: rating100H?.clamp(0, 10000),
     hasFailedFinal: fin2 > 0,
   );
 }
@@ -167,10 +170,11 @@ int? _averageFromCounts(Map<int, int> counts) {
 
 /// Общий рейтинг по семестрам: среднее, округлённое вверх до сотых.
 int? overallRatingHundredths(Iterable<int> semesterFinalH) {
-  final values = semesterFinalH.toList(growable: false);
-  if (values.isEmpty) return null;
-  return ceilDiv(
-    values.fold<int>(0, (sum, value) => sum + value),
-    values.length,
-  );
+  var total = 0;
+  var count = 0;
+  for (final score in semesterFinalH) {
+    total += score;
+    count++;
+  }
+  return count == 0 ? null : ceilDiv(total, count);
 }

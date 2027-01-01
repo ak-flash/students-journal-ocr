@@ -1,3 +1,6 @@
+import '../util/format.dart';
+import 'faculty.dart';
+
 /// Учебная группа: факультет, курс, номер группы, учебный год.
 class StudyGroup {
   const StudyGroup({
@@ -21,6 +24,24 @@ class StudyGroup {
   String get title {
     final num = number.trim();
     return num.isEmpty ? 'Без номера' : num;
+  }
+
+  /// Например, «сП24-01» для первой группы 3-го курса в 2026/2027 году.
+  String? fullName(Iterable<Faculty> faculties) {
+    final code = faculties.groupCodeFor(faculty);
+    final startYear = parseAcademicYearStart(year);
+    if (code == null || startYear == null || course < 1) return null;
+
+    // В журнале номер может включать курс: 301 → 01, 411 → 11.
+    var ordinal = number.trim();
+    if (ordinal.length == 3 && ordinal.startsWith('$course')) {
+      ordinal = ordinal.substring(1);
+    }
+    if (!RegExp(r'^\d{1,2}$').hasMatch(ordinal)) return null;
+
+    final admissionYear = startYear - course + 1;
+    final yy = (admissionYear % 100).toString().padLeft(2, '0');
+    return 'с$code$yy-${ordinal.padLeft(2, '0')}';
   }
 
   String get subtitle => [

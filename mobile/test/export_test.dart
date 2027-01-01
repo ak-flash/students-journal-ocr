@@ -3,6 +3,8 @@ import 'package:student_rating/data/student_stats.dart';
 import 'package:student_rating/models/student.dart';
 import 'package:student_rating/util/export.dart';
 
+import 'support/fake_repository.dart';
+
 void main() {
   test('displayName: ФИО, иначе номер в журнале', () {
     expect(
@@ -37,6 +39,30 @@ void main() {
     expect(csv, contains('ФИО;Номер в журнале;Группа'));
     expect(csv, contains('Петров;12;101'));
     expect(csv, contains(';да;'));
+  });
+
+  test('сводка и CSV учитывают бонус и штраф в текущем семестре', () async {
+    final repository = FakeRepository();
+    final student = await repository.createStudent(name: 'Иванов');
+    final current = await repository.currentSemester(student.id!);
+    await repository.saveCurrentSemester(
+      current!.copyWith(
+        baseOverrideH: 433,
+        bonusH: 1500,
+        penaltyH: 1200,
+        credit: 80,
+      ),
+    );
+    await repository.addPreviousSemester(student.id!, '1 семестр', 8000);
+
+    final rows = await loadStudentStats(repository);
+    expect(rows.single.rating!.semesterTotalH, 8900);
+    expect(rows.single.finalH, 8225);
+    final csv = buildSummaryCsv(rows).split('\n');
+    final cells = Map.fromIterables(csv.first.split(';'), csv[1].split(';'));
+    expect(cells['Среднее 100'], '86');
+    expect(cells['Итог'], '82,25');
+    expect(cells['Общий'], '82,25');
   });
 
   test('сортировка студентов по имени', () {

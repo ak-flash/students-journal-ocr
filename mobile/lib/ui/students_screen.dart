@@ -1,24 +1,27 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../data/repository.dart';
 import '../data/student_stats.dart';
+import '../models/faculty.dart';
 import '../models/student.dart';
 import '../util/export.dart';
 import '../util/format.dart';
+import 'group_summary_screen.dart';
 import 'student_screen.dart';
-import 'summary_screen.dart';
 import 'theme.dart';
+
+enum _ExportFormat { csv, json }
 
 class StudentsScreen extends StatefulWidget {
   const StudentsScreen({
     super.key,
     required this.repository,
-    required this.onChanged,
     required this.refreshToken,
   });
 
   final Repository repository;
-  final VoidCallback onChanged;
   final int refreshToken;
 
   @override
@@ -32,10 +35,12 @@ class _StudentsScreenState extends State<StudentsScreen> {
   final _search = TextEditingController();
   List<StudentStats> _rows = const [];
   List<StudyGroup> _groups = const [];
+  List<Faculty> _faculties = const [];
   final Set<int> _expanded = {};
   bool _expansionInitialized = false;
   StudentSort _sort = StudentSort.name;
   bool _loading = true;
+  bool _exporting = false;
 
   @override
   void initState() {
@@ -59,11 +64,13 @@ class _StudentsScreenState extends State<StudentsScreen> {
 
   Future<void> _load() async {
     final groups = await widget.repository.listGroups();
+    final faculties = await widget.repository.listFaculties();
     final rows = await loadStudentStats(widget.repository);
     if (!mounted) return;
     setState(() {
       _rows = rows;
       _groups = groups;
+      _faculties = faculties;
       _loading = false;
       if (!_expansionInitialized) {
         _expansionInitialized = true;
@@ -80,26 +87,32 @@ class _StudentsScreenState extends State<StudentsScreen> {
     });
   }
 
+  bool _matchesFaculty(String value, String query) {
+    final faculty = _faculties.findFaculty(value);
+    return (faculty?.name ?? value).toLowerCase().contains(query) ||
+        (faculty?.shortName.toLowerCase().contains(query) ?? false);
+  }
+
   bool _matchesStudent(StudentStats row, String query) {
     final student = row.student;
     return student.name.toLowerCase().contains(query) ||
         student.journalNumber.toLowerCase().contains(query) ||
         student.displayName.toLowerCase().contains(query) ||
         student.group.toLowerCase().contains(query) ||
-        student.faculty.toLowerCase().contains(query);
+        _matchesFaculty(student.faculty, query);
   }
 
-  bool _matchesGroup(StudyGroup group, String query) {
+  bool _matchesGroup(StudyGroup group, String? fullName, String query) {
     return group.number.toLowerCase().contains(query) ||
-        group.faculty.toLowerCase().contains(query) ||
+        (fullName?.toLowerCase().contains(query) ?? false) ||
+        _matchesFaculty(group.faculty, query) ||
         group.year.toLowerCase().contains(query) ||
         '${group.course}'.contains(query) ||
         '${group.course} курс'.contains(query);
   }
 
   /// Секции для отображения: группы с отфильтрованными студентами.
-  List<_GroupSectionData> get _sections {
-    final query = _search.text.trim().toLowerCase();
+  List<_GroupSectionData> _sections({String query = ''}) {
     final byGroup = <int, List<StudentStats>>{};
     final loose = <StudentStats>[];
     final groupIds = _groups.map((g) => g.id).toSet();
@@ -115,7 +128,9 @@ class _StudentsScreenState extends State<StudentsScreen> {
     final sections = <_GroupSectionData>[];
     for (final group in _groups) {
       final all = byGroup[group.id] ?? const <StudentStats>[];
-      final groupMatches = query.isEmpty || _matchesGroup(group, query);
+      final fullName = group.fullName(_faculties);
+      final groupMatches =
+          query.isEmpty || _matchesGroup(group, fullName, query);
       final filtered = query.isEmpty || groupMatches
           ? all
           : all.where((row) => _matchesStudent(row, query)).toList();
@@ -126,6 +141,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
       sections.add(
         _GroupSectionData(
           group: group,
+          fullName: fullName,
           students: sortStudentStats(filtered, _sort),
           nbCount: all.where((row) => row.hasNb).length,
           expanded: expanded,
@@ -153,11 +169,38 @@ class _StudentsScreenState extends State<StudentsScreen> {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) =>
-            SummaryScreen(repository: widget.repository, groupId: group.id),
+            GroupSummaryScreen(repository: widget.repository, group: group),
       ),
     );
-    widget.onChanged();
     await _load();
+  }
+
+  Future<void> _export(_ExportFormat format) async {
+    setState(() => _exporting = true);
+    try {
+      switch (format) {
+        case _ExportFormat.csv:
+          // В общий файл входят и свёрнутые группы, и скрытые поиском студенты.
+          final rows = [for (final section in _sections()) ...section.students];
+          await shareTextFile(
+            text: '\uFEFF${buildSummaryCsv(rows)}',
+            fileName: 'student_rating.csv',
+          );
+        case _ExportFormat.json:
+          final data = await widget.repository.exportData();
+          await shareTextFile(
+            text: const JsonEncoder.withIndent('  ').convert(data),
+            fileName: 'student_rating_backup.json',
+          );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось экспортировать данные.')),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
   }
 
   Future<void> _exportGroupSummary(StudyGroup group) async {
@@ -167,12 +210,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
       await loadStudentStats(widget.repository, groupId: id),
       _sort,
     );
-    final name = safeFileName(group.title, fallback: 'group');
-    await shareTextFile(
-      text: '\uFEFF${buildSummaryCsv(rows)}',
-      fileName: 'group_${name}_summary.csv',
-      subject: 'Сводка группы ${group.title}',
-    );
+    await shareGroupSummaryCsv(group, rows);
   }
 
   Future<void> _exportGroupStudents(StudyGroup group) async {
@@ -194,16 +232,32 @@ class _StudentsScreenState extends State<StudentsScreen> {
             StudentScreen(repository: widget.repository, studentId: studentId),
       ),
     );
-    widget.onChanged();
     await _load();
   }
 
-  Future<void> _addGroup() async {
-    final draft = await showDialog<StudyGroup>(
+  Future<StudyGroup?> _showGroupDialog([StudyGroup? group]) async {
+    final faculties = await widget.repository.listFaculties();
+    if (!mounted) return null;
+    if (group == null && faculties.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Сначала добавьте факультет в настройках.'),
+        ),
+      );
+      return null;
+    }
+    return showDialog<StudyGroup>(
       context: context,
-      builder: (_) =>
-          _GroupDialog(year: currentAcademicYear(), faculties: _faculties()),
+      builder: (_) => _GroupDialog(
+        group: group,
+        year: group?.year ?? currentAcademicYear(),
+        faculties: faculties,
+      ),
     );
+  }
+
+  Future<void> _addGroup() async {
+    final draft = await _showGroupDialog();
     if (draft == null) return;
     final created = await widget.repository.createGroup(
       faculty: draft.faculty,
@@ -212,16 +266,11 @@ class _StudentsScreenState extends State<StudentsScreen> {
       year: draft.year,
     );
     if (created.id != null) _expanded.add(created.id!);
-    widget.onChanged();
     await _load();
   }
 
   Future<void> _editGroup(StudyGroup group) async {
-    final draft = await showDialog<StudyGroup>(
-      context: context,
-      builder: (_) =>
-          _GroupDialog(group: group, year: group.year, faculties: _faculties()),
-    );
+    final draft = await _showGroupDialog(group);
     if (draft == null) return;
     await widget.repository.updateGroup(
       group.copyWith(
@@ -231,7 +280,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
         year: draft.year,
       ),
     );
-    widget.onChanged();
     await _load();
   }
 
@@ -265,7 +313,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
     if (confirmed != true) return;
     await widget.repository.deleteGroup(id);
     _expanded.remove(id);
-    widget.onChanged();
     await _load();
   }
 
@@ -287,7 +334,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
       journalNumber: draft.journalNumber,
       groupId: group?.id,
     );
-    widget.onChanged();
     await _load();
     final id = created.id;
     if (id != null && mounted) await _openStudent(id);
@@ -318,18 +364,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
     );
     if (confirmed != true) return;
     await widget.repository.deleteStudent(id);
-    widget.onChanged();
     await _load();
-  }
-
-  /// Список факультетов: типовые + уже созданные пользователем.
-  List<String> _faculties() {
-    final values = <String>{
-      ...defaultFaculties,
-      for (final group in _groups)
-        if (group.faculty.trim().isNotEmpty) group.faculty.trim(),
-    }.toList()..sort();
-    return values;
   }
 
   void _toggleGroup(int? groupId) {
@@ -364,8 +399,8 @@ class _StudentsScreenState extends State<StudentsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final sections = _sections;
-    final query = _search.text.trim();
+    final query = _search.text.trim().toLowerCase();
+    final sections = _sections(query: query);
     final allExpanded = _allGroupsExpanded;
 
     return Scaffold(
@@ -394,6 +429,27 @@ class _StudentsScreenState extends State<StudentsScreen> {
                 value: StudentSort.finalScore,
                 checked: _sort == StudentSort.finalScore,
                 child: const Text('По итогу'),
+              ),
+            ],
+          ),
+          PopupMenuButton<_ExportFormat>(
+            enabled: !_loading && !_exporting,
+            icon: _exporting
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.ios_share),
+            tooltip: 'Экспорт',
+            onSelected: _export,
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: _ExportFormat.csv,
+                child: Text('Все студенты (CSV)'),
+              ),
+              PopupMenuItem(
+                value: _ExportFormat.json,
+                child: Text('Резервная копия (JSON)'),
               ),
             ],
           ),
@@ -440,6 +496,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
                             for (final section in sections) ...[
                               _GroupCard(
                                 group: section.group,
+                                fullName: section.fullName,
                                 students: section.students,
                                 nbCount: section.nbCount,
                                 expanded: section.expanded,
@@ -484,12 +541,14 @@ class _StudentsScreenState extends State<StudentsScreen> {
 class _GroupSectionData {
   const _GroupSectionData({
     required this.group,
+    this.fullName,
     required this.students,
     required this.nbCount,
     required this.expanded,
   });
 
   final StudyGroup? group;
+  final String? fullName;
   final List<StudentStats> students;
   final int nbCount;
   final bool expanded;
@@ -498,6 +557,7 @@ class _GroupSectionData {
 class _GroupCard extends StatelessWidget {
   const _GroupCard({
     required this.group,
+    required this.fullName,
     required this.students,
     required this.nbCount,
     required this.expanded,
@@ -513,6 +573,7 @@ class _GroupCard extends StatelessWidget {
   });
 
   final StudyGroup? group;
+  final String? fullName;
   final List<StudentStats> students;
   final int nbCount;
   final bool expanded;
@@ -553,11 +614,24 @@ class _GroupCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          title,
-                          style: theme.textTheme.titleMedium,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        Wrap(
+                          spacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              title,
+                              style: theme.textTheme.titleMedium,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (fullName != null)
+                              Text(
+                                fullName!,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  color: theme.colorScheme.primary,
+                                ),
+                              ),
+                          ],
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -776,16 +850,6 @@ class _StudentCard extends StatelessWidget {
   }
 }
 
-/// Типовые факультеты для выпадающего списка; свой можно ввести вручную.
-const List<String> defaultFaculties = [
-  'Лечебное дело',
-  'Педиатрия',
-  'Стоматология',
-  'Фармация',
-  'Медико-профилактическое дело',
-  'Сестринское дело',
-];
-
 class _EmptyState extends StatelessWidget {
   const _EmptyState({required this.onAdd});
 
@@ -899,9 +963,7 @@ class _StudentDialogState extends State<_StudentDialog> {
             else
               DropdownButtonFormField<int>(
                 initialValue: _journalNumber,
-                decoration: const InputDecoration(
-                  labelText: 'Номер студента',
-                ),
+                decoration: const InputDecoration(labelText: 'Номер студента'),
                 items: [
                   for (var number = 1; number <= _maxJournalNumber; number++)
                     DropdownMenuItem(value: number, child: Text('$number')),
@@ -935,68 +997,46 @@ class _GroupDialog extends StatefulWidget {
 
   final StudyGroup? group;
   final String year;
-  final List<String> faculties;
+  final List<Faculty> faculties;
 
   @override
   State<_GroupDialog> createState() => _GroupDialogState();
 }
 
 class _GroupDialogState extends State<_GroupDialog> {
-  static const _custom = 'Свой вариант…';
-
   late final TextEditingController _number = TextEditingController(
     text: widget.group?.number ?? '',
   );
-  late final TextEditingController _customFaculty = TextEditingController();
-  late int _startYear;
+  late final int _initialYear =
+      parseAcademicYearStart(widget.year) ?? DateTime.now().year;
+  late int _startYear = _initialYear;
 
   late int _course = widget.group?.course ?? 1;
   String? _faculty;
   String? _error;
 
-  static int _parseStartYear(String value) {
-    final match = RegExp(r'^(\d{4})').firstMatch(value.trim());
-    return int.tryParse(match?.group(1) ?? '') ?? DateTime.now().year;
-  }
-
   /// Годы начала учебного года: текущий, один следующий и четыре прошлых.
   /// Если у редактируемой группы сохранён другой год, он тоже остаётся.
   List<int> get _yearOptions {
-    final base = _parseStartYear(widget.year);
     final years = <int>{
-      for (var offset = -4; offset <= 1; offset++) base + offset,
+      for (var offset = -4; offset <= 1; offset++) _initialYear + offset,
       _startYear,
     };
     return years.toList()..sort();
   }
 
-  List<String> get _facultyOptions {
-    final base = <String>{...widget.faculties};
-    final current = widget.group?.faculty.trim() ?? '';
-    if (current.isNotEmpty) base.add(current);
-    return [...base, _custom];
-  }
-
   @override
   void initState() {
     super.initState();
-    final groupYear = widget.group?.year.trim() ?? '';
-    _startYear = _parseStartYear(groupYear.isEmpty ? widget.year : groupYear);
-    final current = widget.group?.faculty.trim() ?? '';
-    if (current.isEmpty) {
-      _faculty = widget.faculties.isEmpty ? _custom : widget.faculties.first;
-    } else if (widget.faculties.contains(current)) {
-      _faculty = current;
-    } else {
-      _faculty = _custom;
-      _customFaculty.text = current;
-    }
+    final group = widget.group;
+    _faculty = group == null
+        ? widget.faculties.firstOrNull?.name
+        : widget.faculties.findFaculty(group.faculty)?.name;
   }
 
   @override
   void dispose() {
     _number.dispose();
-    _customFaculty.dispose();
     super.dispose();
   }
 
@@ -1006,13 +1046,11 @@ class _GroupDialogState extends State<_GroupDialog> {
       setState(() => _error = 'Введите номер группы');
       return;
     }
-    final faculty = _faculty == _custom
-        ? _customFaculty.text.trim()
-        : (_faculty ?? '');
     Navigator.pop(
       context,
       StudyGroup(
-        faculty: faculty,
+        // При правке номера или курса сохраняем старый факультет вне справочника.
+        faculty: _faculty ?? widget.group?.faculty ?? '',
         course: _course,
         number: number,
         year: '$_startYear/${_startYear + 1}',
@@ -1023,6 +1061,7 @@ class _GroupDialogState extends State<_GroupDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final oldFaculty = widget.group?.faculty.trim() ?? '';
     return AlertDialog(
       title: Text(widget.group == null ? 'Новая группа' : 'Изменить группу'),
       content: SingleChildScrollView(
@@ -1052,19 +1091,23 @@ class _GroupDialogState extends State<_GroupDialog> {
               initialValue: _faculty,
               isExpanded: true,
               decoration: const InputDecoration(labelText: 'Факультет'),
+              hint: _faculty == null && oldFaculty.isNotEmpty
+                  ? Text(oldFaculty, overflow: TextOverflow.ellipsis)
+                  : null,
               items: [
-                for (final item in _facultyOptions)
-                  DropdownMenuItem(value: item, child: Text(item)),
+                for (final faculty in widget.faculties)
+                  DropdownMenuItem(
+                    value: faculty.name,
+                    child: Text(
+                      faculty.shortName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      semanticsLabel: '${faculty.shortName}, ${faculty.name}',
+                    ),
+                  ),
               ],
               onChanged: (value) => setState(() => _faculty = value),
             ),
-            if (_faculty == _custom) ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _customFaculty,
-                decoration: const InputDecoration(labelText: 'Свой факультет'),
-              ),
-            ],
             const SizedBox(height: 12),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,

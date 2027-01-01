@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:student_rating/data/app_database.dart';
 import 'package:student_rating/data/repository.dart';
+import 'package:student_rating/models/faculty.dart';
 import 'package:student_rating/models/student.dart';
 
 /// Репозиторий в памяти для виджет-тестов (без SQLite).
@@ -8,11 +11,48 @@ class FakeRepository extends Repository {
 
   final List<Student> _students = [];
   final List<StudyGroup> _groups = [];
+  final List<Faculty> _faculties = [...defaultFaculties];
   final Map<int, List<Semester>> _semesters = {};
   final Map<String, int> _settings = {};
   int _nextStudentId = 1;
   int _nextGroupId = 1;
   int _nextSemesterId = 1;
+
+  Iterable<String> get _usedFacultyNames => [
+    for (final group in _groups) group.faculty,
+    for (final student in _students) student.faculty,
+  ];
+
+  @override
+  Future<List<Faculty>> listFaculties() async => [..._faculties];
+
+  @override
+  Future<void> saveFaculty(Faculty faculty, {Faculty? previous}) async {
+    final index = _faculties.indexWhere((f) => f.name == previous?.name);
+    if (index < 0) {
+      _faculties.add(faculty);
+    } else {
+      _faculties[index] = faculty;
+    }
+    if (previous == null) return;
+    for (var i = 0; i < _groups.length; i++) {
+      if (previous.matches(_groups[i].faculty)) {
+        _groups[i] = _groups[i].copyWith(faculty: faculty.name);
+      }
+    }
+    for (var i = 0; i < _students.length; i++) {
+      if (previous.matches(_students[i].faculty)) {
+        _students[i] = _students[i].copyWith(faculty: faculty.name);
+      }
+    }
+  }
+
+  @override
+  Future<bool> deleteFaculty(Faculty faculty) async {
+    if (_usedFacultyNames.any(faculty.matches)) return false;
+    _faculties.removeWhere((f) => f.name == faculty.name);
+    return true;
+  }
 
   @override
   Future<List<StudyGroup>> listGroups() async => [..._groups];
@@ -234,6 +274,9 @@ class FakeRepository extends Repository {
   Future<void> clearAll() async {
     _students.clear();
     _groups.clear();
+    _faculties
+      ..clear()
+      ..addAll(defaultFaculties);
     _semesters.clear();
     _settings.clear();
   }
@@ -251,6 +294,10 @@ class FakeRepository extends Repository {
         for (final semester in list) semester.toMap(),
     ],
     'settings': [
+      {
+        'key': 'faculties',
+        'value': jsonEncode({for (final f in _faculties) f.name: f.shortName}),
+      },
       for (final entry in _settings.entries)
         {'key': entry.key, 'value': '${entry.value}'},
     ],

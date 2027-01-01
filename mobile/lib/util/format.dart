@@ -59,6 +59,12 @@ String formatDateTime(int millis) {
       '${two(dt.hour)}:${two(dt.minute)}';
 }
 
+/// Год начала учебного года: «2026/2027» → 2026.
+int? parseAcademicYearStart(String value) {
+  final match = RegExp(r'^\d{4}\b').firstMatch(value.trim());
+  return match == null ? null : int.parse(match[0]!);
+}
+
 /// Текущий учебный год: "2025/2026" (с сентября начинается новый).
 String currentAcademicYear([DateTime? now]) {
   final date = now ?? DateTime.now();

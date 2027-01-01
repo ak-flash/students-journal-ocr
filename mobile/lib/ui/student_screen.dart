@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../calc/rating.dart';
 import '../data/repository.dart';
+import '../models/faculty.dart';
 import '../models/student.dart';
 import '../util/format.dart';
 import 'theme.dart';
@@ -26,6 +27,7 @@ class StudentScreen extends StatefulWidget {
 class _StudentScreenState extends State<StudentScreen> {
   Student? _student;
   StudyGroup? _group;
+  List<Faculty> _faculties = const [];
   Semester? _current;
   List<Semester> _previous = const [];
   bool _loading = true;
@@ -87,6 +89,7 @@ class _StudentScreenState extends State<StudentScreen> {
     );
 
     final threshold = await widget.repository.getSettingInt('threshold', 61);
+    final faculties = await widget.repository.listFaculties();
 
     if (!mounted) return;
     setState(() {
@@ -96,10 +99,13 @@ class _StudentScreenState extends State<StudentScreen> {
       _threshold = threshold;
       _loading = false;
       _group = group;
+      _faculties = faculties;
       _syncBaseController(force: true);
       _credit.text = current!.credit?.toString() ?? '';
-      _bonus.text = current.bonusH == 0 ? '' : '${current.bonusH ~/ 100}';
-      _penalty.text = current.penaltyH == 0 ? '' : '${current.penaltyH ~/ 100}';
+      _bonus.text = current.bonusH == 0 ? '' : _formatPoints(current.bonusH);
+      _penalty.text = current.penaltyH == 0
+          ? ''
+          : _formatPoints(current.penaltyH);
     });
   }
 
@@ -396,17 +402,21 @@ class _StudentScreenState extends State<StudentScreen> {
       final number = group.number.trim();
       groupParts.add(number.isEmpty ? 'Без номера' : '$number гр.');
       groupParts.add('${group.course} курс');
-      final faculty = group.faculty.trim().isNotEmpty
-          ? group.faculty.trim()
-          : (student?.faculty.trim() ?? '');
-      if (faculty.isNotEmpty) groupParts.add(faculty);
     } else {
       final number = student?.group.trim() ?? '';
       if (number.isNotEmpty) groupParts.add('$number гр.');
-      final faculty = student?.faculty.trim() ?? '';
-      if (faculty.isNotEmpty) groupParts.add(faculty);
     }
-    final groupInfo = groupParts.isEmpty ? null : groupParts.join(' · ');
+    final groupFaculty = group?.faculty.trim() ?? '';
+    final faculty = _faculties.shortNameFor(
+      groupFaculty.isNotEmpty ? groupFaculty : student?.faculty ?? '',
+    );
+    if (faculty.isNotEmpty) groupParts.add(faculty);
+    final journalNumber = student?.journalNumber.trim() ?? '';
+    final headerInfo = [
+      ...groupParts,
+      if (journalNumber.isNotEmpty)
+        groupParts.isEmpty ? '№ в журнале: $journalNumber' : '№ $journalNumber',
+    ].join(' · ');
 
     return Scaffold(
       appBar: AppBar(
@@ -429,31 +439,26 @@ class _StudentScreenState extends State<StudentScreen> {
                 32 + MediaQuery.viewPaddingOf(context).bottom,
               ),
               children: [
-                if (group != null ||
-                    (student?.group ?? '').isNotEmpty ||
-                    (student?.faculty ?? '').isNotEmpty ||
-                    (student?.journalNumber ?? '').isNotEmpty)
+                if (headerInfo.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: cardGap),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        if (groupInfo != null)
-                          Chip(
-                            label: Text(
-                              groupInfo,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Chip(
+                        label: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            headerInfo,
+                            maxLines: 1,
+                            softWrap: false,
+                            semanticsLabel: [
+                              ...groupParts,
+                              if (journalNumber.isNotEmpty)
+                                'Номер в журнале: $journalNumber',
+                            ].join(', '),
                           ),
-                        if ((student?.journalNumber ?? '').isNotEmpty)
-                          Chip(
-                            label: Text(
-                              '№ в журнале: ${student!.journalNumber.trim()}',
-                            ),
-                          ),
-                      ],
+                        ),
+                      ),
                     ),
                   ),
                 _GradesCard(
@@ -653,17 +658,10 @@ class _TapCountSheetState extends State<_TapCountSheet> {
 
   void _reset() {
     setState(() {
-      _draft = _draft.copyWith(
-        reg2: 0,
-        reg3: 0,
-        reg4: 0,
-        reg5: 0,
-        fin2: 0,
-        fin3: 0,
-        fin4: 0,
-        fin5: 0,
-      );
-      _history.clear();
+      _draft = _isFinal
+          ? _draft.copyWith(fin2: 0, fin3: 0, fin4: 0, fin5: 0)
+          : _draft.copyWith(reg2: 0, reg3: 0, reg4: 0, reg5: 0);
+      _history.removeWhere((step) => step.isFinal == _isFinal);
     });
   }
 
@@ -1278,7 +1276,7 @@ class _CompactNumberField extends StatelessWidget {
           textAlign: TextAlign.center,
           maxLines: 1,
           onChanged: onChanged,
-          style: theme.textTheme.titleMedium?.copyWith(
+          style: theme.textTheme.titleLarge?.copyWith(
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
           decoration: InputDecoration(
@@ -1305,6 +1303,7 @@ class _LabeledNumberField extends StatelessWidget {
     required this.semanticsLabel,
     required this.decimal,
     required this.maxLength,
+    this.valueStyle,
   });
 
   final TextEditingController controller;
@@ -1313,6 +1312,9 @@ class _LabeledNumberField extends StatelessWidget {
   final String semanticsLabel;
   final bool decimal;
   final int maxLength;
+
+  /// Стиль введённого числа; без него используется `titleMedium`.
+  final TextStyle? valueStyle;
 
   @override
   Widget build(BuildContext context) {
@@ -1338,11 +1340,12 @@ class _LabeledNumberField extends StatelessWidget {
         }) => null,
         maxLines: 1,
         onChanged: onChanged,
-        style: theme.textTheme.titleMedium?.copyWith(
+        style: (valueStyle ?? theme.textTheme.titleMedium)?.copyWith(
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
         decoration: InputDecoration(
           labelText: labelText,
+          labelStyle: theme.textTheme.titleMedium,
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 12,
             vertical: 12,
@@ -1363,14 +1366,17 @@ class _InlineBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      constraints: const BoxConstraints(minWidth: 88),
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: BoxDecoration(
         color: theme.colorScheme.primaryContainer,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(
         text,
-        style: theme.textTheme.titleMedium?.copyWith(
+        textAlign: TextAlign.center,
+        style: theme.textTheme.headlineMedium?.copyWith(
           fontWeight: FontWeight.w700,
           color: theme.colorScheme.onPrimaryContainer,
           fontFeatures: const [FontFeature.tabularFigures()],
@@ -1379,6 +1385,10 @@ class _InlineBadge extends StatelessWidget {
     );
   }
 }
+
+/// Целые баллы показываем без «,00», дробные из сохранённых данных — с сотыми.
+String _formatPoints(int valueH) =>
+    valueH % 100 == 0 ? '${valueH ~/ 100}' : formatHundredths(valueH);
 
 class _SemesterCard extends StatelessWidget {
   const _SemesterCard({
@@ -1408,7 +1418,7 @@ class _SemesterCard extends StatelessWidget {
     final theme = Theme.of(context);
     final r = rating;
     final points = r?.base100;
-    final finalPoints = r?.final100H;
+    final semesterTotalH = r?.semesterTotalH;
 
     return _SectionCard(
       title: 'Среднее за семестр',
@@ -1423,21 +1433,25 @@ class _SemesterCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: _LabeledNumberField(
-                  controller: controller,
-                  onChanged: onChanged,
-                  labelText: 'Средний балл (из 5)',
-                  semanticsLabel: 'Средний балл по 5-балльной шкале',
-                  decimal: true,
-                  maxLength: 5,
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _LabeledNumberField(
+                    controller: controller,
+                    onChanged: onChanged,
+                    labelText: 'По 5-ти бальной',
+                    semanticsLabel: 'Средний балл по 5-балльной шкале',
+                    decimal: true,
+                    maxLength: 5,
+                    valueStyle: theme.textTheme.titleLarge,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              _InlineBadge(text: points == null ? '—' : '→ $points'),
-            ],
+                const SizedBox(width: 12),
+                _InlineBadge(text: points == null ? '—' : '$points'),
+              ],
+            ),
           ),
           const SizedBox(height: 12),
           Row(
@@ -1465,35 +1479,39 @@ class _SemesterCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest.withValues(
-                alpha: 0.45,
+          if (r?.hasAdjustments ?? false) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest.withValues(
+                  alpha: 0.45,
+                ),
+                borderRadius: BorderRadius.circular(10),
               ),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Итог, баллы',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Итог, баллы',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
-                ),
-                Text(
-                  finalPoints == null ? '—' : formatHundredths(finalPoints),
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                  Text(
+                    semesterTotalH == null
+                        ? '—'
+                        : _formatPoints(semesterTotalH),
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -1615,10 +1633,16 @@ class _ResultCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final value = rating;
+    final semesterTotalH = value?.semesterTotalH;
+    final points = value?.final100H;
+    final score = points == null ? null : formatHundredths(points);
+    final levelWord = value?.levelWord ?? '';
+    final splitGrade = levelWord.contains(' ');
+    final resultColor = theme.colorScheme.onPrimaryContainer;
 
     return _SectionCard(
       title: 'Расчёт',
-      child: value == null || !value.hasData
+      child: value == null || score == null
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1653,116 +1677,109 @@ class _ResultCard extends StatelessWidget {
               children: [
                 Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: theme.colorScheme.primaryContainer,
                     borderRadius: BorderRadius.circular(14),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Итоговый рейтинг',
-                              style: theme.textTheme.labelLarge?.copyWith(
-                                color: theme.colorScheme.onPrimaryContainer,
-                              ),
-                            ),
-                          ),
-                          if (hasNb)
-                            Tooltip(
-                              message: 'Есть незакрытые пропуски',
-                              child: Icon(
-                                Icons.warning_amber_rounded,
-                                size: 20,
-                                color: theme.colorScheme.error,
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Wrap(
-                        crossAxisAlignment: WrapCrossAlignment.end,
-                        spacing: 12,
-                        runSpacing: 8,
-                        children: [
-                          Text(
-                            formatHundredths(value.final100H!),
-                            style: theme.textTheme.displaySmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: theme.colorScheme.onPrimaryContainer,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.fromLTRB(10, 4, 12, 4),
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.surface.withValues(
-                                alpha: 0.72,
-                              ),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: theme.colorScheme.onPrimaryContainer
-                                    .withValues(alpha: 0.18),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.baseline,
-                              textBaseline: TextBaseline.alphabetic,
-                              children: [
-                                Text(
-                                  value.level5,
-                                  style: theme.textTheme.headlineMedium
+                      Expanded(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              // Баллы — на выделенной подложке.
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.surface,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Text(
+                                  score,
+                                  semanticsLabel: '$score из 100',
+                                  style: theme.textTheme.displayMedium
                                       ?.copyWith(
-                                        fontWeight: FontWeight.w800,
-                                        color: theme
-                                            .colorScheme
-                                            .onPrimaryContainer,
+                                        fontWeight: FontWeight.w700,
+                                        color: resultColor,
                                         fontFeatures: const [
                                           FontFeature.tabularFigures(),
                                         ],
                                       ),
                                 ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  value.levelWord,
-                                  style: theme.textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                    color: theme.colorScheme.onPrimaryContainer
-                                        .withValues(alpha: 0.86),
-                                  ),
+                              ),
+                              const SizedBox(width: 24),
+                              Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: value.level5,
+                                      style: theme.textTheme.displaySmall
+                                          ?.copyWith(
+                                            height: splitGrade ? 1 : null,
+                                            fontWeight: FontWeight.w800,
+                                            color: resultColor,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                    ),
+                                    TextSpan(
+                                      text: splitGrade
+                                          ? '\n$levelWord'
+                                          : ' $levelWord',
+                                      style: theme.textTheme.titleSmall
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                            color: resultColor.withValues(
+                                              alpha: 0.86,
+                                            ),
+                                          ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
+                      if (hasNb) ...[
+                        const SizedBox(width: 8),
+                        Tooltip(
+                          message: 'Есть незакрытые пропуски',
+                          child: Icon(
+                            Icons.warning_amber_rounded,
+                            size: 20,
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  'Как получился рейтинг',
+                  'Как получился балл',
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
                 ),
                 const SizedBox(height: 6),
                 _ResultRow(
-                  label: 'Рейтинг за занятия',
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
+                  label: 'За занятия',
+                  trailing: Wrap(
+                    spacing: 4,
                     children: [
                       _AvgInfo(
                         valueH: value.avgRegularH,
                         explanation: 'Среднее по обычным занятиям',
                       ),
-                      const SizedBox(width: 8),
                       _AvgInfo(
                         valueH: value.avgFinalH,
                         explanation: 'Среднее по итоговым занятиям',
@@ -1780,28 +1797,38 @@ class _ResultCard extends StatelessWidget {
                       : '${formatHundredths(value.base5H!)} → '
                             '${value.base100}',
                 ),
+                if (semesterTotalH != null && value.hasAdjustments) ...[
+                  if (value.bonusH != 0)
+                    _ResultRow(
+                      label: 'Бонус',
+                      value: '+${_formatPoints(value.bonusH)}',
+                    ),
+                  if (value.penaltyH != 0)
+                    _ResultRow(
+                      label: 'Штраф',
+                      value: '−${_formatPoints(value.penaltyH)}',
+                    ),
+                  _ResultRow(
+                    label: 'Итого за семестр',
+                    value: _formatPoints(semesterTotalH),
+                    calculation: _semesterCalculation(value),
+                  ),
+                  if (value.semesterTotalLimited)
+                    Text(
+                      semesterTotalH == 0
+                          ? 'Минимум за семестр — 0 баллов.'
+                          : 'Максимум за семестр — 100 баллов.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
                 if (value.semesterCount > 1)
                   _ResultRow(
                     label: 'Среднее ${value.semesterCount} семестров',
                     value: value.avgSemestersH == null
                         ? '—'
                         : formatHundredths(value.avgSemestersH!),
-                  ),
-                if (value.bonusH != 0)
-                  _ResultRow(label: 'Бонус', value: '+${value.bonusH ~/ 100}'),
-                if (value.penaltyH != 0)
-                  _ResultRow(
-                    label: 'Штраф',
-                    value: '−${value.penaltyH ~/ 100}',
-                  ),
-                if (value.bonusH != 0 || value.penaltyH != 0)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: _FormulaStrip(
-                      rating: value.rating100H ?? 0,
-                      bonus: value.bonusH,
-                      penalty: value.penaltyH,
-                    ),
                   ),
                 _ResultRow(
                   label: 'Зачёт',
@@ -1854,6 +1881,14 @@ class _ResultCard extends StatelessWidget {
     );
   }
 
+  String _semesterCalculation(RatingBreakdown value) {
+    return [
+      '${value.base100}',
+      if (value.bonusH != 0) '+ ${_formatPoints(value.bonusH)}',
+      if (value.penaltyH != 0) '− ${_formatPoints(value.penaltyH)}',
+    ].join(' ');
+  }
+
   String _creditValue(RatingBreakdown value) {
     if (value.credit == null) return 'не указан';
     return '${value.credit}';
@@ -1904,44 +1939,6 @@ class _StepChip extends StatelessWidget {
           const SizedBox(width: 6),
           Text(text, style: theme.textTheme.labelMedium),
         ],
-      ),
-    );
-  }
-}
-
-class _FormulaStrip extends StatelessWidget {
-  const _FormulaStrip({
-    required this.rating,
-    required this.bonus,
-    required this.penalty,
-  });
-
-  final int rating;
-  final int bonus;
-  final int penalty;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final parts = <String>[
-      formatHundredths(rating),
-      if (bonus != 0) '+ ${bonus ~/ 100}',
-      if (penalty != 0) '− ${penalty ~/ 100}',
-    ];
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withValues(
-          alpha: 0.45,
-        ),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(
-        '${parts.join(' ')} = ${formatHundredths((rating + bonus - penalty).clamp(0, 10000))}',
-        style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
       ),
     );
   }
@@ -2056,38 +2053,63 @@ class _ResultRow extends StatelessWidget {
   const _ResultRow({
     required this.label,
     this.value,
+    this.calculation,
     this.valueColor,
     this.trailing,
   }) : assert(value != null || trailing != null);
 
   final String label;
   final String? value;
+  final String? calculation;
   final Color? valueColor;
   final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // На узких экранах отдаём больше места двум средним и формуле.
+    final compact = MediaQuery.sizeOf(context).width < 360;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 3),
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              label,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+            flex: compact ? 2 : 3,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(end: 8),
+              child: Text(
+                label,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ),
-          trailing ??
-              Text(
-                value!,
-                style: theme.textTheme.bodyLarge?.copyWith(
-                  color: valueColor,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+          Expanded(
+            flex: 4,
+            child:
+                trailing ??
+                Text.rich(
+                  TextSpan(
+                    text: value,
+                    children: [
+                      if (calculation != null)
+                        TextSpan(
+                          text: ' ($calculation)',
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                  textAlign: TextAlign.start,
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: valueColor,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
-              ),
+          ),
         ],
       ),
     );
@@ -2110,6 +2132,7 @@ class _AvgInfo extends StatelessWidget {
         Text(
           valueH == null ? '—' : formatHundredths(valueH!),
           style: theme.textTheme.bodyLarge?.copyWith(
+            fontSize: 20,
             color: color,
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
@@ -2328,6 +2351,8 @@ class _StudentEditDialogState extends State<_StudentEditDialog> {
         ),
         FilledButton(
           onPressed: () {
+            // У старых записей номер группы и факультет есть и без groupId.
+            final leftGroup = widget.currentGroupId != null && _groupId == null;
             Navigator.pop(
               context,
               widget.student.copyWith(
@@ -2335,8 +2360,8 @@ class _StudentEditDialogState extends State<_StudentEditDialog> {
                 journalNumber: _journal.text.trim(),
                 groupId: _groupId,
                 clearGroupId: _groupId == null,
-                group: _groupId == null ? '' : null,
-                faculty: _groupId == null ? '' : null,
+                group: leftGroup ? '' : null,
+                faculty: leftGroup ? '' : null,
               ),
             );
           },

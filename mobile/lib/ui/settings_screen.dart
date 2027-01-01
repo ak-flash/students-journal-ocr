@@ -4,9 +4,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
-import '../calc/scale.dart';
 import '../data/repository.dart';
-import '../util/format.dart';
+import 'faculties_screen.dart';
 import 'theme.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -101,7 +100,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Заменить данные?'),
         content: const Text(
-          'Текущие студенты и семестры будут заменены данными из файла.',
+          'Группы, студенты, семестры и настройки, включая справочник '
+          'факультетов, будут заменены данными из файла.',
         ),
         actions: [
           TextButton(
@@ -132,40 +132,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  void _showScaleTable() {
-    final entries = scaleTable.entries.toList()
-      ..sort((a, b) => b.key.compareTo(a.key));
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Перевод 5 → 100'),
-        content: SizedBox(
-          width: double.maxFinite,
-          height: 420,
-          child: ListView.builder(
-            itemCount: entries.length,
-            itemBuilder: (context, index) {
-              final entry = entries[index];
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Expanded(child: Text(formatHundredths(entry.key))),
-                    Text('${entry.value}'),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Закрыть'),
-          ),
-        ],
+  Future<void> _openFaculties() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => FacultiesScreen(repository: widget.repository),
       ),
     );
+    if (mounted) widget.onChanged();
   }
 
   void _showAbout() {
@@ -175,8 +148,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         title: const Text('О приложении'),
         content: const Text(
           'Рейтинг студента, версия 1.0.\n\n'
-          'Среднее по 5-балльной шкале переводится в 100-балльную по '
-          'таблице, затем учитывается зачёт и бонусы/штрафы. '
+          'Средний балл за семестр переводится по таблице в баллы из 100. '
+          'К ним прибавляется бонус и вычитается штраф. Затем учитываются '
+          'итоги прошлых семестров и сданный зачёт.\n\n'
           'Все данные хранятся только на устройстве.',
         ),
         actions: [
@@ -245,10 +219,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: Column(
                     children: [
                       ListTile(
-                        leading: const Icon(Icons.table_chart_outlined),
-                        title: const Text('Таблица 5 → 100'),
-                        subtitle: const Text('Посмотреть значения перевода'),
-                        onTap: _showScaleTable,
+                        leading: const Icon(Icons.school_outlined),
+                        title: const Text('Справочник факультетов'),
+                        subtitle: const Text('Полные названия и сокращения'),
+                        onTap: _openFaculties,
                       ),
                       const Divider(height: 1),
                       ListTile(

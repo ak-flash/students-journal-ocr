@@ -98,10 +98,8 @@ class _StudentScreenState extends State<StudentScreen> {
       _group = group;
       _syncBaseController(force: true);
       _credit.text = current!.credit?.toString() ?? '';
-      _bonus.text = current.bonusH == 0 ? '' : formatHundredths(current.bonusH);
-      _penalty.text = current.penaltyH == 0
-          ? ''
-          : formatHundredths(current.penaltyH);
+      _bonus.text = current.bonusH == 0 ? '' : '${current.bonusH ~/ 100}';
+      _penalty.text = current.penaltyH == 0 ? '' : '${current.penaltyH ~/ 100}';
     });
   }
 
@@ -266,25 +264,25 @@ class _StudentScreenState extends State<StudentScreen> {
   void _onBonusChanged(String raw) {
     final current = _current;
     if (current == null) return;
-    final parsed = parseHundredths(raw);
     if (raw.trim().isEmpty) {
       _updateCurrent(current.copyWith(bonusH: 0));
       return;
     }
-    if (parsed == null || parsed < 0) return;
-    _updateCurrent(current.copyWith(bonusH: parsed));
+    final value = int.tryParse(raw.trim());
+    if (value == null || value < 0) return;
+    _updateCurrent(current.copyWith(bonusH: value * 100));
   }
 
   void _onPenaltyChanged(String raw) {
     final current = _current;
     if (current == null) return;
-    final parsed = parseHundredths(raw);
     if (raw.trim().isEmpty) {
       _updateCurrent(current.copyWith(penaltyH: 0));
       return;
     }
-    if (parsed == null || parsed < 0) return;
-    _updateCurrent(current.copyWith(penaltyH: parsed));
+    final value = int.tryParse(raw.trim());
+    if (value == null || value < 0) return;
+    _updateCurrent(current.copyWith(penaltyH: value * 100));
   }
 
   Future<void> _editStudent() async {
@@ -486,8 +484,6 @@ class _StudentScreenState extends State<StudentScreen> {
                 _BonusCard(
                   bonus: _bonus,
                   penalty: _penalty,
-                  bonusH: current.bonusH,
-                  penaltyH: current.penaltyH,
                   onBonusChanged: _onBonusChanged,
                   onPenaltyChanged: _onPenaltyChanged,
                 ),
@@ -1241,6 +1237,68 @@ class _EditableCountState extends State<_EditableCount> {
   }
 }
 
+class _CompactNumberField extends StatelessWidget {
+  const _CompactNumberField({
+    required this.controller,
+    required this.onChanged,
+    required this.hintText,
+    required this.semanticsLabel,
+    required this.decimal,
+    required this.maxLength,
+  });
+
+  final TextEditingController controller;
+  final ValueChanged<String> onChanged;
+  final String hintText;
+  final String semanticsLabel;
+  final bool decimal;
+  final int maxLength;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      label: semanticsLabel,
+      child: SizedBox(
+        width: 96,
+        child: TextField(
+          controller: controller,
+          keyboardType: decimal
+              ? const TextInputType.numberWithOptions(decimal: true)
+              : TextInputType.number,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(
+              RegExp(decimal ? r'[0-9,\.]' : r'[0-9]'),
+            ),
+          ],
+          maxLength: maxLength,
+          buildCounter: (
+            _, {
+            required currentLength,
+            required isFocused,
+            maxLength,
+          }) => null,
+          textAlign: TextAlign.center,
+          maxLines: 1,
+          onChanged: onChanged,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: hintText,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 10,
+            ),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _BaseCard extends StatelessWidget {
   const _BaseCard({
     required this.controller,
@@ -1265,53 +1323,34 @@ class _BaseCard extends StatelessWidget {
       title: 'Среднее по 5-балльной',
       child: Row(
         children: [
-          Expanded(
-            child: TextField(
-              controller: controller,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              inputFormatters: [
-                FilteringTextInputFormatter.allow(RegExp(r'[0-9,\.]')),
-              ],
-              onChanged: onChanged,
-              decoration: InputDecoration(
-                labelText: 'Средний балл',
-                suffixIcon: hasOverride
-                    ? IconButton(
-                        onPressed: onReset,
-                        icon: const Icon(Icons.restart_alt),
-                        tooltip: 'Сбросить к расчётному',
-                      )
-                    : null,
-              ),
-            ),
+          _CompactNumberField(
+            controller: controller,
+            onChanged: onChanged,
+            hintText: '4,00',
+            semanticsLabel: 'Средний балл по 5-балльной шкале',
+            decimal: true,
+            maxLength: 5,
           ),
-          const SizedBox(width: 12),
+          if (hasOverride)
+            IconButton(
+              onPressed: onReset,
+              icon: const Icon(Icons.restart_alt),
+              tooltip: 'Сбросить к расчётному',
+            ),
+          const Spacer(),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
               color: theme.colorScheme.primaryContainer,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  points == null ? '—' : '$points',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: theme.colorScheme.onPrimaryContainer,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-                Text(
-                  'из 100',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onPrimaryContainer,
-                  ),
-                ),
-              ],
+            child: Text(
+              points == null ? '—' : '→ $points',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: theme.colorScheme.onPrimaryContainer,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],
@@ -1346,34 +1385,53 @@ class _CreditCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          TextField(
-            controller: controller,
-            keyboardType: TextInputType.number,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            onChanged: onChanged,
-            decoration: InputDecoration(
-              labelText: 'По 100-балльной шкале',
-              suffixIcon: state == CreditState.passed
-                  ? IconButton(
-                      onPressed: () {
-                        ScaffoldMessenger.of(context)
-                          ..hideCurrentSnackBar()
-                          ..showSnackBar(
-                            SnackBar(content: Text('Порог сдачи: $threshold')),
-                          );
-                      },
-                      icon: Icon(
-                        Icons.check_circle,
-                        color: theme.colorScheme.primary,
-                      ),
-                      tooltip: 'Зачёт сдан',
-                    )
-                  : null,
-              errorText: isFailed
-                  ? 'Зачёт не сдан. В расчёте не учитывается.'
-                  : null,
-            ),
+          Row(
+            children: [
+              _CompactNumberField(
+                controller: controller,
+                onChanged: onChanged,
+                hintText: 'из 100',
+                semanticsLabel: 'Балл зачёта по 100-балльной шкале',
+                decimal: false,
+                maxLength: 3,
+              ),
+              if (state == CreditState.passed) ...[
+                const SizedBox(width: 8),
+                IconButton(
+                  onPressed: () {
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(content: Text('Порог сдачи: $threshold')),
+                      );
+                  },
+                  icon: Icon(
+                    Icons.check_circle,
+                    color: theme.colorScheme.primary,
+                  ),
+                  tooltip: 'Зачёт сдан',
+                ),
+              ],
+              if (isFailed) ...[
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.error_outline,
+                  size: 20,
+                  color: theme.colorScheme.error,
+                ),
+              ],
+            ],
           ),
+          if (isFailed)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                'Зачёт не сдан. В расчёте не учитывается.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+            ),
           if (state == CreditState.passed && hasNb)
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -1410,89 +1468,47 @@ class _CreditCard extends StatelessWidget {
   }
 }
 
-class _BonusCard extends StatefulWidget {
+class _BonusCard extends StatelessWidget {
   const _BonusCard({
     required this.bonus,
     required this.penalty,
-    required this.bonusH,
-    required this.penaltyH,
     required this.onBonusChanged,
     required this.onPenaltyChanged,
   });
 
   final TextEditingController bonus;
   final TextEditingController penalty;
-  final int bonusH;
-  final int penaltyH;
   final ValueChanged<String> onBonusChanged;
   final ValueChanged<String> onPenaltyChanged;
 
   @override
-  State<_BonusCard> createState() => _BonusCardState();
-}
-
-class _BonusCardState extends State<_BonusCard> {
-  int? _open;
-
-  void _toggle(int section) {
-    setState(() => _open = _open == section ? null : section);
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return _SectionCard(
-      title: 'Бонусы и штрафы',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => _toggle(0),
-                  icon: const Icon(Icons.add),
-                  label: const Text('Бонус'),
-                ),
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: bonus,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                onChanged: onBonusChanged,
+                decoration: const InputDecoration(labelText: 'Бонус, баллов'),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => _toggle(1),
-                  icon: const Icon(Icons.remove),
-                  label: const Text('Штраф'),
-                ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: TextField(
+                controller: penalty,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                onChanged: onPenaltyChanged,
+                decoration: const InputDecoration(labelText: 'Штраф, баллов'),
               ),
-            ],
-          ),
-          if (_open == 0) ...[
-            const SizedBox(height: 12),
-            TextField(
-              controller: widget.bonus,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              inputFormatters: [
-                FilteringTextInputFormatter.allow(RegExp(r'[0-9,\.]')),
-              ],
-              onChanged: widget.onBonusChanged,
-              decoration: const InputDecoration(labelText: 'Бонус, баллов'),
             ),
           ],
-          if (_open == 1) ...[
-            const SizedBox(height: 12),
-            TextField(
-              controller: widget.penalty,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              inputFormatters: [
-                FilteringTextInputFormatter.allow(RegExp(r'[0-9,\.]')),
-              ],
-              onChanged: widget.onPenaltyChanged,
-              decoration: const InputDecoration(labelText: 'Штраф, баллов'),
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }
@@ -1583,8 +1599,8 @@ class _ResultCard extends StatelessWidget {
                       const SizedBox(height: 2),
                       Wrap(
                         crossAxisAlignment: WrapCrossAlignment.end,
-                        spacing: 8,
-                        runSpacing: 2,
+                        spacing: 12,
+                        runSpacing: 8,
                         children: [
                           Text(
                             formatHundredths(value.final100H!),
@@ -1596,14 +1612,46 @@ class _ResultCard extends StatelessWidget {
                               ],
                             ),
                           ),
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Text(
-                              '· ${value.level5}',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onPrimaryContainer
-                                    .withValues(alpha: 0.76),
+                          Container(
+                            padding: const EdgeInsets.fromLTRB(10, 4, 12, 4),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.surface.withValues(
+                                alpha: 0.72,
                               ),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: theme.colorScheme.onPrimaryContainer
+                                    .withValues(alpha: 0.18),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.baseline,
+                              textBaseline: TextBaseline.alphabetic,
+                              children: [
+                                Text(
+                                  value.level5,
+                                  style: theme.textTheme.headlineMedium
+                                      ?.copyWith(
+                                        fontWeight: FontWeight.w800,
+                                        color: theme
+                                            .colorScheme
+                                            .onPrimaryContainer,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  value.levelWord,
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: theme.colorScheme.onPrimaryContainer
+                                        .withValues(alpha: 0.86),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
@@ -1640,7 +1688,7 @@ class _ResultCard extends StatelessWidget {
                   ),
                 ),
                 _ResultRow(
-                  label: 'Среднее по 5-балльной',
+                  label: 'Среднее',
                   value: value.base5H == null
                       ? '—'
                       : '${formatHundredths(value.base5H!)} → '
@@ -1653,23 +1701,13 @@ class _ResultCard extends StatelessWidget {
                         ? '—'
                         : formatHundredths(value.avgSemestersH!),
                   ),
-                _ResultRow(
-                  label: 'Зачёт',
-                  value: _creditValue(value),
-                  valueColor: value.creditState == CreditState.failed
-                      ? theme.colorScheme.error
-                      : null,
-                ),
-                if (value.bonusH != 0 || value.penaltyH != 0) ...[
-                  _ResultRow(
-                    label: 'Бонус',
-                    value: '+${formatHundredths(value.bonusH)}',
-                  ),
+                if (value.bonusH != 0)
+                  _ResultRow(label: 'Бонус', value: '+${value.bonusH ~/ 100}'),
+                if (value.penaltyH != 0)
                   _ResultRow(
                     label: 'Штраф',
-                    value: '−${formatHundredths(value.penaltyH)}',
+                    value: '−${value.penaltyH ~/ 100}',
                   ),
-                ],
                 if (value.bonusH != 0 || value.penaltyH != 0)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
@@ -1679,6 +1717,13 @@ class _ResultCard extends StatelessWidget {
                       penalty: value.penaltyH,
                     ),
                   ),
+                _ResultRow(
+                  label: 'Зачёт',
+                  value: _creditValue(value),
+                  valueColor: value.creditState == CreditState.failed
+                      ? theme.colorScheme.error
+                      : null,
+                ),
                 if (hasNb) ...[
                   const SizedBox(height: 12),
                   Container(
@@ -1794,8 +1839,8 @@ class _FormulaStrip extends StatelessWidget {
     final theme = Theme.of(context);
     final parts = <String>[
       formatHundredths(rating),
-      if (bonus != 0) '+ ${formatHundredths(bonus)}',
-      if (penalty != 0) '− ${formatHundredths(penalty)}',
+      if (bonus != 0) '+ ${bonus ~/ 100}',
+      if (penalty != 0) '− ${penalty ~/ 100}',
     ];
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -1841,66 +1886,57 @@ class _PreviousSemestersCard extends StatelessWidget {
         icon: const Icon(Icons.add),
         label: const Text('Добавить'),
       ),
-      child: Column(
-        children: [
-          if (semesters.isEmpty)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Добавьте прошлые семестры, чтобы видеть общий рейтинг.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            )
-          else
-            for (final semester in semesters)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(semester.name),
-                subtitle: Text(
-                  semester.previousFinalH == null
-                      ? 'Итог не указан'
-                      : 'Итог: ${formatHundredths(semester.previousFinalH!)}',
-                ),
-                onTap: () => onEdit(semester),
-                trailing: IconButton(
-                  onPressed: () => onDelete(semester),
-                  icon: const Icon(Icons.delete_outline),
-                  tooltip: 'Удалить семестр',
-                ),
-              ),
-          if (overallH != null) ...[
-            const Divider(height: 20),
-            Row(
+      child: semesters.isEmpty
+          ? null
+          : Column(
               children: [
-                Expanded(
-                  child: Text(
-                    'Общий рейтинг',
-                    style: theme.textTheme.titleMedium,
+                for (final semester in semesters)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(semester.name),
+                    subtitle: Text(
+                      semester.previousFinalH == null
+                          ? 'Итог не указан'
+                          : 'Итог: ${formatHundredths(semester.previousFinalH!)}',
+                    ),
+                    onTap: () => onEdit(semester),
+                    trailing: IconButton(
+                      onPressed: () => onDelete(semester),
+                      icon: const Icon(Icons.delete_outline),
+                      tooltip: 'Удалить семестр',
+                    ),
                   ),
-                ),
-                Text(
-                  formatHundredths(overallH!),
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                if (overallH != null) ...[
+                  const Divider(height: 20),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Общий рейтинг',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                      ),
+                      Text(
+                        formatHundredths(overallH!),
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
                   ),
-                ),
+                ],
               ],
             ),
-          ],
-        ],
-      ),
     );
   }
 }
 
 class _SectionCard extends StatelessWidget {
-  const _SectionCard({required this.title, required this.child, this.trailing});
+  const _SectionCard({required this.title, this.child, this.trailing});
 
   final String title;
-  final Widget child;
+  final Widget? child;
   final Widget? trailing;
 
   @override
@@ -1922,8 +1958,7 @@ class _SectionCard extends StatelessWidget {
                 ?trailing,
               ],
             ),
-            const SizedBox(height: 12),
-            child,
+            if (child != null) ...[const SizedBox(height: 12), child!],
           ],
         ),
       ),

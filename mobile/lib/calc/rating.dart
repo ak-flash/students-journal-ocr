@@ -62,6 +62,17 @@ class RatingBreakdown {
     if (value >= 6100) return '3';
     return '2';
   }
+
+  /// Словесная оценка по таблице перевода 100-балльного рейтинга.
+  String get levelWord {
+    final value = final100H;
+    if (value == null) return '';
+    if (value >= 9100) return 'отл';
+    if (value >= 8100) return 'хор';
+    if (value >= 7600) return 'хор с недочётами';
+    if (value >= 6100) return 'удовл';
+    return 'неуд';
+  }
 }
 
 RatingBreakdown calculateRating({

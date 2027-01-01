@@ -116,6 +116,26 @@ void main() {
     });
   });
 
+  group('Оценка итогового рейтинга', () {
+    test('словесная оценка по 100-балльной таблице', () {
+      expect(calculateRating(previousFinalHs: [10000]).levelWord, 'отл');
+      expect(calculateRating(previousFinalHs: [9100]).levelWord, 'отл');
+      expect(calculateRating(previousFinalHs: [9099]).levelWord, 'хор');
+      expect(calculateRating(previousFinalHs: [8100]).levelWord, 'хор');
+      expect(
+        calculateRating(previousFinalHs: [8099]).levelWord,
+        'хор с недочётами',
+      );
+      expect(
+        calculateRating(previousFinalHs: [7600]).levelWord,
+        'хор с недочётами',
+      );
+      expect(calculateRating(previousFinalHs: [7599]).levelWord, 'удовл');
+      expect(calculateRating(previousFinalHs: [6100]).levelWord, 'удовл');
+      expect(calculateRating(previousFinalHs: [6099]).levelWord, 'неуд');
+    });
+  });
+
   group('Бонусы, штрафы и итог', () {
     test('бонус и штраф', () {
       final r = calculateRating(

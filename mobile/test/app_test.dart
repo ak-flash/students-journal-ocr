@@ -48,9 +48,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('85,00'), findsWidgets);
 
-    // Бонус +5: поле появляется после нажатия кнопки «Бонус».
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Бонус'));
-    await tester.pump(const Duration(milliseconds: 500));
+    // Бонус +5.
     final bonusField = find.descendant(
       of: find.byType(Card),
       matching: find.byType(TextField),
@@ -148,29 +146,33 @@ void main() {
     await tester.tap(find.text('Сидоров'));
     await tester.pumpAndSettle();
 
-    // Изначально полей ввода нет — только кнопки «+ Бонус» и «− Штраф».
-    expect(
-      find.descendant(of: find.byType(Card), matching: find.byType(TextField)),
-      findsNWidgets(2),
+    // Поля бонуса и штрафа видны сразу, друг на другой строке с ними.
+    final allFields = find.descendant(
+      of: find.byType(Card),
+      matching: find.byType(TextField),
     );
+    expect(allFields, findsNWidgets(4));
+    // Поля среднего балла и зачёта компактные, не на всю ширину.
+    expect(tester.getSize(allFields.at(0)).width, lessThanOrEqualTo(100));
+    expect(tester.getSize(allFields.at(1)).width, lessThanOrEqualTo(100));
     expect(find.text('0 или больше'), findsNothing);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Бонус'));
-    await tester.pump(const Duration(milliseconds: 500));
     final bonusField = find.widgetWithText(TextField, 'Бонус, баллов');
+    final penaltyField = find.widgetWithText(TextField, 'Штраф, баллов');
     await tester.enterText(bonusField, '15');
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byTooltip('Проверьте значение'), findsNothing);
+    expect(find.text('Бонус'), findsOneWidget);
+    expect(find.text('Штраф'), findsNothing);
 
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Штраф'));
+    await tester.enterText(penaltyField, '12');
     await tester.pump(const Duration(milliseconds: 500));
-    final penaltyField = find.widgetWithText(TextField, 'Штраф, баллов');
-    await tester.enterText(penaltyField, '12.5');
-    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Бонус'), findsOneWidget);
+    expect(find.text('Штраф'), findsOneWidget);
 
     final saved = await repository.currentSemester(student.id!);
     expect(saved!.bonusH, 1500);
-    expect(saved.penaltyH, 1250);
+    expect(saved.penaltyH, 1200);
   });
 
   testWidgets('группы: создание, студент в группе, дата заполнения', (

@@ -48,13 +48,17 @@ class _FacultiesScreenState extends State<FacultiesScreen> {
           '«${faculty.name}» исчезнет из списка при создании группы.',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Отменить'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Удалить'),
+          DialogActions(
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Отменить'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Удалить'),
+              ),
+            ],
           ),
         ],
       ),
@@ -226,11 +230,15 @@ class _FacultyDialogState extends State<_FacultyDialog> {
         ],
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Отменить'),
+        DialogActions(
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отменить'),
+            ),
+            FilledButton(onPressed: _submit, child: const Text('Сохранить')),
+          ],
         ),
-        FilledButton(onPressed: _submit, child: const Text('Сохранить')),
       ],
     );
   }

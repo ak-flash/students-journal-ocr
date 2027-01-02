@@ -143,7 +143,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
           group: group,
           fullName: fullName,
           students: sortStudentStats(filtered, _sort),
-          nbCount: all.where((row) => row.hasNb).length,
           expanded: expanded,
         ),
       );
@@ -157,7 +156,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
         _GroupSectionData(
           group: null,
           students: sortStudentStats(visibleLoose, _sort),
-          nbCount: visibleLoose.where((row) => row.hasNb).length,
           expanded: true,
         ),
       );
@@ -299,13 +297,17 @@ class _StudentsScreenState extends State<StudentsScreen> {
                     'останутся, но без группы.',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Отменить'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Удалить'),
+          DialogActions(
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Отменить'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Удалить'),
+              ),
+            ],
           ),
         ],
       ),
@@ -351,13 +353,17 @@ class _StudentsScreenState extends State<StudentsScreen> {
           'будут удалены.',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Отменить'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Удалить'),
+          DialogActions(
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Отменить'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Удалить'),
+              ),
+            ],
           ),
         ],
       ),
@@ -498,7 +504,6 @@ class _StudentsScreenState extends State<StudentsScreen> {
                                 group: section.group,
                                 fullName: section.fullName,
                                 students: section.students,
-                                nbCount: section.nbCount,
                                 expanded: section.expanded,
                                 onToggle: () => _toggleGroup(section.group?.id),
                                 onAddStudent: () => _addStudent(section.group),
@@ -543,14 +548,12 @@ class _GroupSectionData {
     required this.group,
     this.fullName,
     required this.students,
-    required this.nbCount,
     required this.expanded,
   });
 
   final StudyGroup? group;
   final String? fullName;
   final List<StudentStats> students;
-  final int nbCount;
   final bool expanded;
 }
 
@@ -559,7 +562,6 @@ class _GroupCard extends StatelessWidget {
     required this.group,
     required this.fullName,
     required this.students,
-    required this.nbCount,
     required this.expanded,
     required this.onToggle,
     required this.onAddStudent,
@@ -575,7 +577,6 @@ class _GroupCard extends StatelessWidget {
   final StudyGroup? group;
   final String? fullName;
   final List<StudentStats> students;
-  final int nbCount;
   final bool expanded;
   final VoidCallback onToggle;
   final VoidCallback onAddStudent;
@@ -592,15 +593,8 @@ class _GroupCard extends StatelessWidget {
     final theme = Theme.of(context);
     final title = group?.title ?? 'Без группы';
     final subtitle = group?.subtitle ?? 'Студенты не распределены по группам';
-    final hasNb = nbCount > 0;
 
     return Card(
-      shape: hasNb
-          ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(color: theme.colorScheme.error, width: 1.5),
-            )
-          : null,
       child: Column(
         children: [
           InkWell(
@@ -824,9 +818,9 @@ class _StudentCard extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  row.overallH == null
+                  row.averageH == null
                       ? (hasNb ? 'предварительный' : 'итог')
-                      : 'общий ${formatHundredths(row.overallH!)}',
+                      : 'средний ${formatHundredths(row.averageH!)}',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: hasNb
                         ? theme.colorScheme.error
@@ -976,16 +970,20 @@ class _StudentDialogState extends State<_StudentDialog> {
         ),
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Отменить'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, (
-            name: _useName ? _name.text.trim() : '',
-            journalNumber: _useName ? '' : '$_journalNumber',
-          )),
-          child: const Text('Сохранить'),
+        DialogActions(
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отменить'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, (
+                name: _useName ? _name.text.trim() : '',
+                journalNumber: _useName ? '' : '$_journalNumber',
+              )),
+              child: const Text('Сохранить'),
+            ),
+          ],
         ),
       ],
     );
@@ -1143,11 +1141,15 @@ class _GroupDialogState extends State<_GroupDialog> {
         ),
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Отменить'),
+        DialogActions(
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отменить'),
+            ),
+            FilledButton(onPressed: _submit, child: const Text('Сохранить')),
+          ],
         ),
-        FilledButton(onPressed: _submit, child: const Text('Сохранить')),
       ],
     );
   }

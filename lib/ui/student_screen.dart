@@ -210,6 +210,50 @@ class _StudentScreenState extends State<StudentScreen> {
     _updateCurrent(updated, syncBase: current.baseOverrideH == null);
   }
 
+  Future<void> _clearGrades() async {
+    final current = _current;
+    if (current == null || !_hasGrades(current)) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Очистить оценки?'),
+        content: const Text(
+          'Все оценки за обычные и итоговые занятия будут удалены.',
+        ),
+        actions: [
+          DialogActions(
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Отменить'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Очистить'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final latest = _current;
+    if (latest == null) return;
+    _updateCurrent(
+      latest.copyWith(
+        reg2: 0,
+        reg3: 0,
+        reg4: 0,
+        reg5: 0,
+        fin2: 0,
+        fin3: 0,
+        fin4: 0,
+        fin5: 0,
+      ),
+      syncBase: true,
+    );
+  }
+
   Future<void> _openTapMode(Semester current) async {
     final result = await showModalBottomSheet<Semester>(
       context: context,
@@ -383,13 +427,17 @@ class _StudentScreenState extends State<StudentScreen> {
         title: const Text('Удалить семестр?'),
         content: Text('«${semester.name}» больше не будет учитываться.'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Отменить'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Удалить'),
+          DialogActions(
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Отменить'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Удалить'),
+              ),
+            ],
           ),
         ],
       ),
@@ -402,10 +450,13 @@ class _StudentScreenState extends State<StudentScreen> {
     );
   }
 
-  int? get _overallH => _previous.isEmpty ? null : _rating?.final100H;
+  /// Среднее по всем семестрам, включая текущий, без учёта зачёта.
+  int? get _averageSemestersH =>
+      _previous.isEmpty ? null : _rating?.avgSemestersH;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final student = _student;
     final group = _group;
     final current = _current;
@@ -426,11 +477,7 @@ class _StudentScreenState extends State<StudentScreen> {
     );
     if (faculty.isNotEmpty) groupParts.add(faculty);
     final journalNumber = student?.journalNumber.trim() ?? '';
-    final headerInfo = [
-      ...groupParts,
-      if (journalNumber.isNotEmpty)
-        groupParts.isEmpty ? '№ в журнале: $journalNumber' : '№ $journalNumber',
-    ].join(' · ');
+    final groupLabel = groupParts.join(' · ');
 
     return Scaffold(
       appBar: AppBar(
@@ -453,25 +500,44 @@ class _StudentScreenState extends State<StudentScreen> {
                 32 + MediaQuery.viewPaddingOf(context).bottom,
               ),
               children: [
-                if (headerInfo.isNotEmpty)
+                if (journalNumber.isNotEmpty || groupLabel.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: cardGap),
                     child: Align(
                       alignment: AlignmentDirectional.centerStart,
-                      child: Chip(
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            headerInfo,
-                            maxLines: 1,
-                            softWrap: false,
-                            semanticsLabel: [
-                              ...groupParts,
-                              if (journalNumber.isNotEmpty)
-                                'Номер в журнале: $journalNumber',
-                            ].join(', '),
-                          ),
-                        ),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (journalNumber.isNotEmpty)
+                            Chip(
+                              label: Text(
+                                '№ $journalNumber',
+                                semanticsLabel:
+                                    'Номер в журнале: $journalNumber',
+                              ),
+                              backgroundColor:
+                                  theme.colorScheme.secondaryContainer,
+                              labelStyle: theme.textTheme.labelLarge?.copyWith(
+                                color: theme.colorScheme.onSecondaryContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          if (groupLabel.isNotEmpty)
+                            Chip(
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  groupLabel,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  semanticsLabel: groupParts.join(', '),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
@@ -480,6 +546,7 @@ class _StudentScreenState extends State<StudentScreen> {
                   onChange: _changeCount,
                   onSetCount: _setCount,
                   onOpenTapMode: () => _openTapMode(current),
+                  onClear: _clearGrades,
                   onHasNbChanged: (value) =>
                       _updateCurrent(current.copyWith(hasNb: value)),
                 ),
@@ -498,7 +565,7 @@ class _StudentScreenState extends State<StudentScreen> {
                 const SizedBox(height: cardGap),
                 _PreviousSemestersCard(
                   semesters: _previous,
-                  overallH: _overallH,
+                  averageH: _averageSemestersH,
                   onAdd: _addPreviousSemester,
                   onEdit: _editPreviousSemester,
                   onDelete: _deletePreviousSemester,
@@ -507,8 +574,6 @@ class _StudentScreenState extends State<StudentScreen> {
                 _CreditCard(
                   controller: _credit,
                   rating: rating,
-                  threshold: _threshold,
-                  hasNb: current.hasNb,
                   onChanged: _onCreditChanged,
                   onSet: _setCredit,
                 ),
@@ -523,6 +588,17 @@ class _StudentScreenState extends State<StudentScreen> {
     );
   }
 }
+
+bool _hasGrades(Semester semester) =>
+    semester.reg2 +
+        semester.reg3 +
+        semester.reg4 +
+        semester.reg5 +
+        semester.fin2 +
+        semester.fin3 +
+        semester.fin4 +
+        semester.fin5 >
+    0;
 
 int _gradeCount(Semester current, {required bool isFinal, required int grade}) {
   if (isFinal) {
@@ -954,6 +1030,7 @@ class _GradesCard extends StatelessWidget {
     required this.onChange,
     required this.onSetCount,
     required this.onOpenTapMode,
+    required this.onClear,
     required this.onHasNbChanged,
   });
 
@@ -971,6 +1048,7 @@ class _GradesCard extends StatelessWidget {
   })
   onSetCount;
   final VoidCallback onOpenTapMode;
+  final VoidCallback onClear;
   final ValueChanged<bool> onHasNbChanged;
 
   @override
@@ -978,6 +1056,13 @@ class _GradesCard extends StatelessWidget {
     final theme = Theme.of(context);
     return _SectionCard(
       title: 'Оценки за занятия',
+      trailing: IconButton(
+        onPressed: _hasGrades(current) ? onClear : null,
+        icon: const Icon(Icons.delete_sweep_outlined),
+        tooltip: 'Очистить оценки',
+        color: theme.colorScheme.error,
+        visualDensity: VisualDensity.compact,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1247,6 +1332,21 @@ class _EditableCountState extends State<_EditableCount> {
   }
 }
 
+/// Не даёт ввести балл больше 100; пустое поле соответствует «не указан».
+class _CreditRangeFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final value = int.tryParse(newValue.text);
+    if (newValue.text.isNotEmpty && (value == null || value > 100)) {
+      return oldValue;
+    }
+    return newValue;
+  }
+}
+
 class _CreditInput extends StatelessWidget {
   const _CreditInput({
     required this.controller,
@@ -1266,7 +1366,10 @@ class _CreditInput extends StatelessWidget {
     final field = TextField(
       controller: controller,
       keyboardType: TextInputType.number,
-      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        _CreditRangeFormatter(),
+      ],
       maxLength: 3,
       textAlign: TextAlign.center,
       selectAllOnFocus: true,
@@ -1442,9 +1545,12 @@ class _SemesterCard extends StatelessWidget {
     final r = rating;
     final points = r?.base100;
     final semesterTotalH = r?.semesterTotalH;
+    final belowThreshold =
+        semesterTotalH != null && semesterTotalH < (r?.threshold ?? 61) * 100;
 
     return _SectionCard(
       title: 'Среднее за семестр',
+      backgroundColor: belowThreshold ? theme.colorScheme.errorContainer : null,
       trailing: hasOverride
           ? IconButton(
               onPressed: onReset,
@@ -1535,6 +1641,16 @@ class _SemesterCard extends StatelessWidget {
               ),
             ),
           ],
+          if (belowThreshold) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Требуется повышение рейтинга',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onErrorContainer,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1545,16 +1661,12 @@ class _CreditCard extends StatelessWidget {
   const _CreditCard({
     required this.controller,
     required this.rating,
-    required this.threshold,
-    required this.hasNb,
     required this.onChanged,
     required this.onSet,
   });
 
   final TextEditingController controller;
   final RatingBreakdown? rating;
-  final int threshold;
-  final bool hasNb;
   final ValueChanged<String> onChanged;
   final ValueChanged<int> onSet;
 
@@ -1576,9 +1688,6 @@ class _CreditCard extends StatelessWidget {
   Widget _buildCard(BuildContext context, int? score) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final detailStyle = theme.textTheme.bodySmall?.copyWith(
-      color: colors.onSurfaceVariant,
-    );
     final points = score ?? 0;
     final invalid = points > 100;
     // Пока набирается число, не показываем результат предыдущего ввода.
@@ -1594,14 +1703,6 @@ class _CreditCard extends StatelessWidget {
               ),
             )
           : null,
-      subtitle: OverflowBar(
-        alignment: MainAxisAlignment.spaceBetween,
-        spacing: 12,
-        children: [
-          Text('по 100-балльной шкале', style: detailStyle),
-          Text('Порог сдачи: $threshold', style: detailStyle),
-        ],
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 12,
@@ -1609,8 +1710,8 @@ class _CreditCard extends StatelessWidget {
           _CreditInput(
             controller: controller,
             onChanged: onChanged,
-            onDecrease: invalid || points == 0 ? null : () => _step(-1),
-            onIncrease: points >= 100 ? null : () => _step(1),
+            onDecrease: points == 0 ? null : () => _step(-1),
+            onIncrease: invalid || points >= 100 ? null : () => _step(1),
           ),
           _CreditPresets(score: score, onSet: onSet),
           if (invalid || state == CreditState.failed)
@@ -1619,20 +1720,6 @@ class _CreditCard extends StatelessWidget {
                   ? 'Введите балл от 0 до 100.'
                   : 'Зачёт не сдан. В расчёте не учитывается.',
               style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
-            ),
-          if (state == CreditState.passed && hasNb)
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: colors.errorContainer,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                'Есть Нб: незакрытые пропуски.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.onErrorContainer,
-                ),
-              ),
             ),
         ],
       ),
@@ -2059,14 +2146,14 @@ class _StepChip extends StatelessWidget {
 class _PreviousSemestersCard extends StatelessWidget {
   const _PreviousSemestersCard({
     required this.semesters,
-    required this.overallH,
+    required this.averageH,
     required this.onAdd,
     required this.onEdit,
     required this.onDelete,
   });
 
   final List<Semester> semesters;
-  final int? overallH;
+  final int? averageH;
   final VoidCallback onAdd;
   final ValueChanged<Semester> onEdit;
   final ValueChanged<Semester> onDelete;
@@ -2091,8 +2178,8 @@ class _PreviousSemestersCard extends StatelessWidget {
                     title: Text(semester.name),
                     subtitle: Text(
                       semester.previousFinalH == null
-                          ? 'Итог не указан'
-                          : 'Итог: ${formatHundredths(semester.previousFinalH!)}',
+                          ? 'Рейтинг не указан'
+                          : 'Рейтинг: ${formatHundredths(semester.previousFinalH!)}',
                     ),
                     onTap: () => onEdit(semester),
                     trailing: IconButton(
@@ -2101,18 +2188,18 @@ class _PreviousSemestersCard extends StatelessWidget {
                       tooltip: 'Удалить семестр',
                     ),
                   ),
-                if (overallH != null) ...[
+                if (averageH != null) ...[
                   const Divider(height: 20),
                   Row(
                     children: [
                       Expanded(
                         child: Text(
-                          'Общий рейтинг',
+                          'Средний рейтинг',
                           style: theme.textTheme.titleMedium,
                         ),
                       ),
                       Text(
-                        formatHundredths(overallH!),
+                        formatHundredths(averageH!),
                         style: theme.textTheme.titleLarge?.copyWith(
                           fontWeight: FontWeight.w700,
                           fontFeatures: const [FontFeature.tabularFigures()],
@@ -2130,27 +2217,29 @@ class _PreviousSemestersCard extends StatelessWidget {
 class _SectionCard extends StatelessWidget {
   const _SectionCard({
     required this.title,
-    this.subtitle,
+    this.backgroundColor,
     this.child,
     this.trailing,
   });
 
   final String title;
-  final Widget? subtitle;
+  final Color? backgroundColor;
   final Widget? child;
   final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
     return Card(
+      color: backgroundColor,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Expanded(
+                Flexible(
                   child: Text(
                     title,
                     style: Theme.of(context).textTheme.titleMedium,
@@ -2159,7 +2248,6 @@ class _SectionCard extends StatelessWidget {
                 ?trailing,
               ],
             ),
-            ?subtitle,
             if (child != null) ...[const SizedBox(height: 12), child!],
           ],
         ),
@@ -2320,7 +2408,7 @@ class _PreviousSemesterDialogState extends State<_PreviousSemesterDialog> {
   void _submit() {
     final finalH = parseHundredths(_final.text);
     if (finalH == null || finalH < 0 || finalH > 10000) {
-      setState(() => _error = 'Введите итог от 0 до 100');
+      setState(() => _error = 'Введите рейтинг от 0 до 100');
       return;
     }
     Navigator.pop(
@@ -2336,29 +2424,42 @@ class _PreviousSemesterDialogState extends State<_PreviousSemesterDialog> {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          DropdownButtonFormField<int>(
-            initialValue: _number,
-            decoration: const InputDecoration(labelText: 'Семестр'),
-            items: [
-              for (var number = 1; number <= _semesterCount; number++)
-                DropdownMenuItem(value: number, child: Text('$number')),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 112,
+                child: DropdownButtonFormField<int>(
+                  initialValue: _number,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Семестр'),
+                  items: [
+                    for (var number = 1; number <= _semesterCount; number++)
+                      DropdownMenuItem(value: number, child: Text('$number')),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) setState(() => _number = value);
+                  },
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: TextField(
+                  controller: _final,
+                  autofocus: widget.name == null,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9,\.]')),
+                  ],
+                  decoration: const InputDecoration(
+                    labelText: 'Итоговый балл',
+                    hintText: 'из 100',
+                  ),
+                ),
+              ),
             ],
-            onChanged: (value) {
-              if (value != null) setState(() => _number = value);
-            },
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _final,
-            autofocus: widget.name == null,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            inputFormatters: [
-              FilteringTextInputFormatter.allow(RegExp(r'[0-9,\.]')),
-            ],
-            decoration: const InputDecoration(
-              labelText: 'Итог, 100 баллов',
-              hintText: 'По 100-балльной шкале',
-            ),
           ),
           if (_error != null) ...[
             const SizedBox(height: 8),
@@ -2373,10 +2474,6 @@ class _PreviousSemesterDialogState extends State<_PreviousSemesterDialog> {
         ],
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Отменить'),
-        ),
         FilledButton(onPressed: _submit, child: const Text('Сохранить')),
       ],
     );
@@ -2464,27 +2561,32 @@ class _StudentEditDialogState extends State<_StudentEditDialog> {
         ),
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Отменить'),
-        ),
-        FilledButton(
-          onPressed: () {
-            // У старых записей номер группы и факультет есть и без groupId.
-            final leftGroup = widget.currentGroupId != null && _groupId == null;
-            Navigator.pop(
-              context,
-              widget.student.copyWith(
-                name: _name.text.trim(),
-                journalNumber: _journal.text.trim(),
-                groupId: _groupId,
-                clearGroupId: _groupId == null,
-                group: leftGroup ? '' : null,
-                faculty: leftGroup ? '' : null,
-              ),
-            );
-          },
-          child: const Text('Сохранить'),
+        DialogActions(
+          children: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отменить'),
+            ),
+            FilledButton(
+              onPressed: () {
+                // У старых записей номер группы и факультет есть и без groupId.
+                final leftGroup =
+                    widget.currentGroupId != null && _groupId == null;
+                Navigator.pop(
+                  context,
+                  widget.student.copyWith(
+                    name: _name.text.trim(),
+                    journalNumber: _journal.text.trim(),
+                    groupId: _groupId,
+                    clearGroupId: _groupId == null,
+                    group: leftGroup ? '' : null,
+                    faculty: leftGroup ? '' : null,
+                  ),
+                );
+              },
+              child: const Text('Сохранить'),
+            ),
+          ],
         ),
       ],
     );

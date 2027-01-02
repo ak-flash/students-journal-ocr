@@ -10,7 +10,7 @@ class StudentStats {
   const StudentStats({
     required this.student,
     required this.rating,
-    required this.overallH,
+    required this.averageH,
     required this.semesterCount,
     required this.hasNb,
     required this.updatedAt,
@@ -18,7 +18,10 @@ class StudentStats {
 
   final Student student;
   final RatingBreakdown? rating;
-  final int? overallH;
+
+  /// Среднее по всем семестрам, включая текущий, без учёта зачёта.
+  /// Заполняется, только когда семестров больше одного.
+  final int? averageH;
   final int semesterCount;
   final bool hasNb;
   final int? updatedAt;
@@ -74,7 +77,7 @@ Future<List<StudentStats>> loadStudentStats(
       StudentStats(
         student: student,
         rating: rating,
-        overallH: semesterCount > 1 ? rating?.final100H : null,
+        averageH: semesterCount > 1 ? rating?.avgSemestersH : null,
         semesterCount: semesterCount,
         hasNb: current?.nbOpen ?? false,
         updatedAt: current?.updatedAt,

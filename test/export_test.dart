@@ -30,7 +30,7 @@ void main() {
       StudentStats(
         student: Student(name: 'Петров', journalNumber: '12', group: '101'),
         rating: null,
-        overallH: null,
+        averageH: null,
         semesterCount: 0,
         hasNb: true,
         updatedAt: null,
@@ -62,7 +62,8 @@ void main() {
     final cells = Map.fromIterables(csv.first.split(';'), csv[1].split(';'));
     expect(cells['Среднее 100'], '86');
     expect(cells['Итог'], '82,25');
-    expect(cells['Общий'], '82,25');
+    // (89 + 80) / 2 = 84,50 — среднее по семестрам без зачёта.
+    expect(cells['Средний'], '84,50');
   });
 
   test('сортировка студентов по имени', () {
@@ -70,7 +71,7 @@ void main() {
       StudentStats(
         student: Student(name: 'Бета'),
         rating: null,
-        overallH: null,
+        averageH: null,
         semesterCount: 0,
         hasNb: false,
         updatedAt: null,
@@ -78,7 +79,7 @@ void main() {
       StudentStats(
         student: Student(name: 'Альфа'),
         rating: null,
-        overallH: null,
+        averageH: null,
         semesterCount: 0,
         hasNb: false,
         updatedAt: null,

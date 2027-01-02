@@ -210,9 +210,9 @@ class _GroupSummaryScreenState extends State<GroupSummaryScreen> {
                     ),
                   ),
                   Text(
-                    row.overallH == null
+                    row.averageH == null
                         ? 'итог'
-                        : 'общий ${formatHundredths(row.overallH!)}',
+                        : 'средний ${formatHundredths(row.averageH!)}',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),

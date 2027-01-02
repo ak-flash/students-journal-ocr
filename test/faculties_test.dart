@@ -74,12 +74,13 @@ void main() {
       await _tap(tester, find.text('Сохранить'));
       tester.view.physicalSize = const Size(320, 720);
       await tester.pumpAndSettle();
-      final badge = find.byType(Chip);
+      final badge = find.widgetWithText(Chip, '311 гр. · 1 курс · КлП');
       final label = find.descendant(
         of: badge,
-        matching: find.text('311 гр. · 1 курс · КлП · № 1'),
+        matching: find.text('311 гр. · 1 курс · КлП'),
       );
       expect(badge, findsOneWidget);
+      expect(find.widgetWithText(Chip, '№ 1'), findsOneWidget);
       expect(tester.widget<Text>(label).maxLines, 1);
       expect(
         tester.getRect(badge).contains(tester.getBottomRight(label)),
@@ -221,13 +222,14 @@ void main() {
       await tester.pumpWidget(StudentRatingApp(repository: repository));
       await tester.pumpAndSettle();
       await _tap(tester, find.text('Петров'));
-      expect(find.text('107 гр. · 1 курс · ПЕД · № 9'), findsOneWidget);
+      expect(find.text('107 гр. · 1 курс · ПЕД'), findsOneWidget);
+      expect(find.widgetWithText(Chip, '№ 9'), findsOneWidget);
       await _tap(tester, find.byTooltip('Изменить данные'));
       await _tap(tester, find.byType(DropdownButtonFormField<int?>));
       await _tap(tester, find.text('Без группы').last);
       await _tap(tester, find.text('Сохранить'));
       expect(find.byType(Chip), findsOneWidget);
-      expect(find.widgetWithText(Chip, '№ в журнале: 9'), findsOneWidget);
+      expect(find.widgetWithText(Chip, '№ 9'), findsOneWidget);
       final saved = (await repository.listStudents()).single;
       expect(saved.groupId, isNull);
       expect(saved.group, isEmpty);

@@ -29,7 +29,7 @@ String buildSummaryCsv(List<StudentStats> rows) {
   final buffer = StringBuffer();
   buffer.writeln(
     'ФИО;Номер в журнале;Группа;Факультет;Обычные;Итоговые;Среднее 5;'
-    'Среднее 100;Зачёт;Рейтинг;Бонус;Штраф;Итог;Общий;Есть Нб;Заполнено',
+    'Среднее 100;Зачёт;Рейтинг;Бонус;Штраф;Итог;Средний;Есть Нб;Заполнено',
   );
   for (final row in rows) {
     final r = row.rating;
@@ -48,7 +48,7 @@ String buildSummaryCsv(List<StudentStats> rows) {
         r == null ? '' : formatHundredths(r.bonusH),
         r == null ? '' : formatHundredths(r.penaltyH),
         r?.final100H == null ? '' : formatHundredths(r!.final100H!),
-        row.overallH == null ? '' : formatHundredths(row.overallH!),
+        row.averageH == null ? '' : formatHundredths(row.averageH!),
         row.hasNb ? 'да' : '',
         row.updatedAt == null ? '' : formatDateTime(row.updatedAt!),
       ].join(';'),

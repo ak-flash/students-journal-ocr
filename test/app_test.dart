@@ -62,15 +62,36 @@ void main() {
       of: find.byType(AlertDialog),
       matching: find.byType(TextField),
     );
-    expect(find.text('По 100-балльной шкале'), findsWidgets);
+    expect(find.text('Итоговый балл'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('из 100'),
+      ),
+      findsOneWidget,
+    );
+    // Семестр и балл — в одной строке, кнопки тоже.
+    final semesterSelect = find.byType(DropdownButtonFormField<int>);
+    expect(
+      tester.getTopLeft(semesterSelect).dy,
+      tester.getTopLeft(dialogFields.at(0)).dy,
+    );
+    expect(
+      tester.getTopRight(semesterSelect).dx,
+      lessThan(tester.getTopLeft(dialogFields.at(0)).dx),
+    );
+    // Лишней кнопки «Закрыть» нет — только «Сохранить».
+    expect(find.text('Закрыть'), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Сохранить'), findsOneWidget);
     await tester.enterText(dialogFields.at(0), '80');
     await tester.tap(find.text('Сохранить'));
     await tester.pump(const Duration(milliseconds: 500));
 
-    expect(find.text('Общий рейтинг'), findsOneWidget);
+    expect(find.text('Средний рейтинг'), findsOneWidget);
+    expect(find.text('Рейтинг: 80,00'), findsOneWidget);
     // (100 + 80) / 2 = 90 за два семестра, (90 + 70) / 2 = 80 с зачётом.
-    expect(find.text('90,00'), findsOneWidget);
-    expect(find.text('80,00'), findsNWidgets(2));
+    expect(find.text('90,00'), findsNWidgets(2));
+    expect(find.text('80,00'), findsOneWidget);
     expect(
       tester.getCenter(find.text('100 (100 + 5)')).dy,
       lessThan(tester.getCenter(find.text('Среднее 2 семестров')).dy),
@@ -80,6 +101,12 @@ void main() {
     expect(saved!.credit, 70);
     expect(saved.bonusH, 500);
     expect(saved.hasNb, isFalse);
+
+    // В списке под итогом — отдельное среднее по семестрам, без зачёта.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('80,00'), findsOneWidget);
+    expect(find.text('средний 90,00'), findsOneWidget);
   });
 
   testWidgets('метка Нб: тумблер, предупреждение в зачёте и в списке', (
@@ -107,7 +134,6 @@ void main() {
 
     // Зачёт сдан, а Нб ещё нет — предупреждения нет.
     expect(find.text('Сдан'), findsOneWidget);
-    expect(find.text('Порог сдачи: 61'), findsOneWidget);
     expect(find.byTooltip('Зачёт сдан'), findsNothing);
     expect(find.text('Есть Нб'), findsOneWidget);
     expect(find.textContaining('Есть Нб: незакрытые пропуски'), findsNothing);
@@ -136,8 +162,9 @@ void main() {
     await tester.tap(find.text('Есть Нб'));
     await tester.pump(const Duration(milliseconds: 500));
 
-    // Предупреждение в карточке зачёта.
-    expect(find.textContaining('Есть Нб: незакрытые пропуски'), findsOneWidget);
+    // В карточке зачёта предупреждения нет — оно остаётся в «Расчёте».
+    expect(find.textContaining('Есть Нб: незакрытые пропуски'), findsNothing);
+    expect(find.text('Есть Нб: итог предварительный.'), findsOneWidget);
     // Значок в «Расчёте» появляется справа и не сдвигает баллы.
     expect(tester.getTopLeft(score).dx, scoreLeft);
     expect(
@@ -148,11 +175,24 @@ void main() {
     final saved = await repository.currentSemester(student.id!);
     expect(saved!.hasNb, isTrue);
 
-    // Возврат в список: карточка помечена Нб.
+    // Возврат в список: выделена только карточка студента, не группа.
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('Есть Нб'), findsOneWidget);
     expect(find.text('предварительный'), findsOneWidget);
+    final groupCard = tester.widget<Card>(
+      find.ancestor(of: find.text('Без группы'), matching: find.byType(Card)),
+    );
+    expect(groupCard.shape, isNull);
+    final studentCard = find.ancestor(
+      of: find.text('Есть Нб'),
+      matching: find.byWidgetPredicate((widget) {
+        if (widget is! Container) return false;
+        final decoration = widget.decoration;
+        return decoration is BoxDecoration && decoration.border != null;
+      }),
+    );
+    expect(studentCard, findsOneWidget);
   });
 
   testWidgets('бонус и штраф вручную: подписанные поля равной ширины', (
@@ -198,7 +238,8 @@ void main() {
     expect(fontSize(3), 22);
     final credit = tester.widget<TextField>(allFields.at(3));
     expect(credit.decoration!.hintStyle!.fontSize, 14);
-    expect(find.text('по 100-балльной шкале'), findsOneWidget);
+    expect(find.text('по 100-балльной шкале'), findsNothing);
+    expect(find.text('Порог сдачи: 61'), findsNothing);
     expect(fontSize(1), 16);
     expect(fontSize(2), 16);
     expect(find.text('Среднее за семестр'), findsOneWidget);
@@ -441,7 +482,15 @@ void main() {
     await tester.tap(find.text('№ 7'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, '№ 7'), findsOneWidget);
-    expect(find.widgetWithText(Chip, '101 гр. · 1 курс · № 7'), findsOneWidget);
+    // Номер студента — отдельный бейдж перед группой.
+    final numberBadge = find.widgetWithText(Chip, '№ 7');
+    final groupBadge = find.widgetWithText(Chip, '101 гр. · 1 курс');
+    expect(numberBadge, findsOneWidget);
+    expect(groupBadge, findsOneWidget);
+    expect(
+      tester.getCenter(numberBadge).dx,
+      lessThan(tester.getCenter(groupBadge).dx),
+    );
 
     await tester.pageBack();
     await tester.pumpAndSettle();

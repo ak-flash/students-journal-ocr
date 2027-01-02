@@ -104,13 +104,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
           'факультетов, будут заменены данными из файла.',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Отменить'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Заменить'),
+          DialogActions(
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Отменить'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Заменить'),
+              ),
+            ],
           ),
         ],
       ),

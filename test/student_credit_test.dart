@@ -41,7 +41,10 @@ Future<int> _openStudent(
 }
 
 void main() {
-  final card = find.widgetWithText(Card, 'по 100-балльной шкале');
+  final card = find.ancestor(
+    of: find.textContaining('61–75'),
+    matching: find.byType(Card),
+  );
   final field = find.descendant(of: card, matching: find.byType(TextField));
   final minus = find.byTooltip('Уменьшить балл зачёта');
   final plus = find.byTooltip('Увеличить балл зачёта');
@@ -146,7 +149,7 @@ void main() {
     expect((await repo.currentSemester(id))!.credit, 62);
   });
 
-  testWidgets('пустой зачёт, границы 0 и 100, исправление ошибки и очистка', (
+  testWidgets('пустой зачёт, границы 0 и 100, ограничение ввода и очистка', (
     tester,
   ) async {
     final repo = FakeRepository();
@@ -169,9 +172,23 @@ void main() {
     expect(tester.getSemantics(plus), isSemantics(isEnabled: false));
     expect(tester.getSemantics(five), isSemantics(isSelected: true));
     await tester.enterText(field, '101');
+    await tester.pump();
+    expect(score(tester), '100');
+    expect(find.text('Введите балл от 0 до 100.'), findsNothing);
+    expect(find.text('Сдан'), findsOneWidget);
+    expect(tester.getSemantics(plus), isSemantics(isEnabled: false));
+    expect((await repo.currentSemester(id))!.credit, 100);
+
+    await tester.enterText(field, '');
+    await tester.pump();
+    await tester.enterText(field, '101');
+    await tester.pump();
+    expect(score(tester), isEmpty);
+    expect(find.text('Введите балл от 0 до 100.'), findsNothing);
+
+    await tester.enterText(field, '100');
     await tester.pump(afterSave);
-    expect(find.text('Введите балл от 0 до 100.'), findsOneWidget);
-    expect(find.text('Сдан'), findsNothing);
+    expect(score(tester), '100');
     expect((await repo.currentSemester(id))!.credit, 100);
 
     await tester.enterText(field, '');
@@ -187,7 +204,6 @@ void main() {
     final repo = FakeRepository();
     await repo.setSettingInt('threshold', 80);
     await _openStudent(tester, repo);
-    expect(find.text('Порог сдачи: 80'), findsOneWidget);
     await tester.tap(four);
     await tester.pump();
     expect(score(tester), '76');
@@ -212,9 +228,6 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    final scale = tester.getRect(find.text('по 100-балльной шкале'));
-    final threshold = tester.getRect(find.text('Порог сдачи: 61'));
-    expect(threshold.top, greaterThanOrEqualTo(scale.bottom));
     final buttons = find.descendant(
       of: card,
       matching: find.byWidgetPredicate(

@@ -37,3 +37,22 @@ ThemeData buildTheme(Brightness brightness) {
 
 const double screenPadding = 16;
 const double cardGap = 12;
+
+/// Кнопки диалога без переноса подписей: каждая кнопка растягивается
+/// под свой текст, а если места совсем нет — целиком переезжает
+/// на следующую строку.
+class DialogActions extends StatelessWidget {
+  const DialogActions({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 8,
+      runSpacing: 8,
+      children: children,
+    );
+  }
+}

@@ -4,6 +4,13 @@ import 'scale.dart';
 /// Состояние зачёта.
 enum CreditState { empty, failed, passed }
 
+/// Границы оценок по таблице 1. Порог сдачи зачёта настраивается отдельно.
+const gradeRanges = [
+  (grade: 3, min: 61, max: 75),
+  (grade: 4, min: 76, max: 90),
+  (grade: 5, min: 91, max: 100),
+];
+
 /// Подробный расчёт студента за семестр.
 ///
 /// Значения с суффиксом H хранятся в сотых: 4,33 -> 433, 82,00 -> 8200.
@@ -62,26 +69,26 @@ class RatingBreakdown {
   bool get hasAdjustments => bonusH != 0 || penaltyH != 0;
   bool get hasData => final100H != null;
 
-  /// Оценка по 5-балльной шкале для итога (ориентир из Таблицы 1).
-  String get level5 {
+  int? get _grade {
     final value = final100H;
-    if (value == null) return '—';
-    if (value >= 9100) return '5';
-    if (value >= 7600) return '4';
-    if (value >= 6100) return '3';
-    return '2';
+    if (value == null) return null;
+    for (final range in gradeRanges.reversed) {
+      if (value >= range.min * 100) return range.grade;
+    }
+    return 2;
   }
 
+  /// Оценка по 5-балльной шкале для итога (ориентир из Таблицы 1).
+  String get level5 => _grade?.toString() ?? '—';
+
   /// Словесная оценка по таблице перевода 100-балльного рейтинга.
-  String get levelWord {
-    final value = final100H;
-    if (value == null) return '';
-    if (value >= 9100) return 'отл';
-    if (value >= 8100) return 'хор';
-    if (value >= 7600) return 'хор с недочётами';
-    if (value >= 6100) return 'удовл';
-    return 'неуд';
-  }
+  String get levelWord => switch (_grade) {
+    null => '',
+    5 => 'отл',
+    4 => final100H! >= 8100 ? 'хор' : 'хор с недочётами',
+    3 => 'удовл',
+    _ => 'неуд',
+  };
 }
 
 RatingBreakdown calculateRating({

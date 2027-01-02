@@ -106,7 +106,9 @@ void main() {
     await tester.pumpAndSettle();
 
     // Зачёт сдан, а Нб ещё нет — предупреждения нет.
-    expect(find.byTooltip('Зачёт сдан'), findsOneWidget);
+    expect(find.text('Сдан'), findsOneWidget);
+    expect(find.text('Порог сдачи: 61'), findsOneWidget);
+    expect(find.byTooltip('Зачёт сдан'), findsNothing);
     expect(find.text('Есть Нб'), findsOneWidget);
     expect(find.textContaining('Есть Нб: незакрытые пропуски'), findsNothing);
     final score = find.text('78,00');
@@ -194,6 +196,9 @@ void main() {
         tester.widget<TextField>(allFields.at(i)).style!.fontSize!;
     expect(fontSize(0), 22);
     expect(fontSize(3), 22);
+    final credit = tester.widget<TextField>(allFields.at(3));
+    expect(credit.decoration!.hintStyle!.fontSize, 14);
+    expect(find.text('по 100-балльной шкале'), findsOneWidget);
     expect(fontSize(1), 16);
     expect(fontSize(2), 16);
     expect(find.text('Среднее за семестр'), findsOneWidget);
@@ -206,6 +211,9 @@ void main() {
       of: find.text('По 5-ти бальной'),
       matching: find.byType(Card),
     );
+    // Прокручиваем до среднего, чтобы ListView построил и карточку расчёта.
+    await tester.ensureVisible(semesterCard);
+    await tester.pumpAndSettle();
     final pointsText = find.descendant(
       of: semesterCard,
       matching: find.text('86'),
